@@ -524,6 +524,8 @@ button.rm:hover { color: var(--red); background: rgba(239, 68, 68, 0.12); }
   z-index: 5;
 }
 .chart-tip b { font-size: 13px; }
+.chart-tip .tip-price { display: flex; align-items: baseline; gap: 8px; }
+.chart-tip .tip-price span { font-size: 13px; font-weight: 600; }
 .chart-tip .tip-time { color: var(--muted); }
 .chart-tip .tip-row { color: #9fb0c5; font-size: 11px; font-variant-numeric: tabular-nums; }
 .chart-tip .tip-up { color: var(--green); }

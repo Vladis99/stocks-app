@@ -207,6 +207,8 @@ const state = {
   drawCursor: null,     // позиция курсора в режиме рисования
   panning: null,        // сдвиг графика мышью
   drawings: null,       // {lines:[], levels:[]} для текущего тикера
+  measure: null,        // {t1,p1,t2,p2} — измерение (сессия, не сохраняется)
+  measureAnchor: null,  // первый якорь строящегося измерения
   timerId: null,
   nextTickAt: 0,
   searchSeq: 0,
@@ -882,6 +884,8 @@ function openDetail(symbol) {
   state.drawings = drawingsFor(symbol);
   state.view = null;
   state.drawPts = [];
+  state.measure = null;
+  state.measureAnchor = null;
   setDrawTool(null);
   $('#detailSymbol').textContent = splitSymbol(symbol).display;
   $('#detailName').textContent = '';
@@ -1251,6 +1255,7 @@ function setDrawTool(tool) {
   state.drawTool = tool || null;
   state.drawPts = [];
   state.drawCursor = null;
+  state.measureAnchor = null;
   $$('.tool-btn').forEach((b) => b.classList.toggle('active', b.dataset.tool === tool));
   if (state.lastChart) renderChart();
 }
@@ -1543,6 +1548,70 @@ function renderChart() {
       ctx.setLineDash([]);
     }
   }
+  /* измерение: рамка между якорями + проценты */
+  const MS = state.measure;
+  if (MS) {
+    const x1 = X(MS.t1), x2 = X(MS.t2);
+    const y1 = Yp(MS.p1), y2 = Yp(MS.p2);
+    const bx = Math.min(x1, x2), by = Math.min(y1, y2);
+    const bw = Math.max(2, Math.abs(x2 - x1)), bh = Math.max(2, Math.abs(y2 - y1));
+    const up = MS.p2 >= MS.p1;
+    ctx.fillStyle = up ? 'rgba(34, 197, 94, 0.10)' : 'rgba(239, 68, 68, 0.10)';
+    ctx.fillRect(bx, by, bw, bh);
+    ctx.setLineDash([4, 3]);
+    ctx.strokeStyle = up ? 'rgba(34, 197, 94, 0.8)' : 'rgba(239, 68, 68, 0.8)';
+    ctx.lineWidth = 1.2;
+    ctx.strokeRect(bx, by, bw, bh);
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#e7ecf3';
+    for (const [ax, ay] of [[x1, y1], [x2, y2]]) {
+      ctx.beginPath();
+      ctx.arc(ax, ay, 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    /* подпись: проценты · дельта · число свечей */
+    const pct = MS.p1 ? ((MS.p2 - MS.p1) / MS.p1) * 100 : 0;
+    let bars = 0;
+    let i1 = -1, i2 = -1;
+    const tA = Math.min(MS.t1, MS.t2), tB = Math.max(MS.t1, MS.t2);
+    for (let i = 0; i < full.length; i++) {
+      if (i1 < 0 && full[i][0] >= tA) i1 = i;
+      if (full[i][0] >= tB) { i2 = i; break; }
+    }
+    if (i1 >= 0 && i2 >= 0) bars = Math.max(0, i2 - i1);
+    const dl = MS.p2 - MS.p1;
+    const label = `${(up ? '+' : '') + pct.toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} %`
+      + ` · ${(dl >= 0 ? '+' : '') + numFull(dl)} · ${bars} свечей`;
+    ctx.font = 'bold 11px system-ui, sans-serif';
+    const tw = Math.min(ctx.measureText(label).width + 14, W - pad.l - pad.r);
+    let lx = bx + bw / 2 - tw / 2;
+    lx = Math.min(Math.max(lx, pad.l), W - pad.r - tw);
+    const ly = by - 24 < priceTop ? Math.min(by + bh + 6, priceTop + priceH - 20) : by - 24;
+    roundRect(ctx, lx, ly, tw, 18, 4);
+    ctx.fillStyle = up ? 'rgba(34, 197, 94, 0.92)' : 'rgba(239, 68, 68, 0.92)';
+    ctx.fill();
+    ctx.fillStyle = '#0b0f17';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, lx + tw / 2, ly + 9);
+  }
+  /* предпросмотр измерения */
+  if (state.drawTool === 'measure' && state.measureAnchor && state.drawCursor) {
+    const a = state.measureAnchor;
+    const x1 = X(a.t), x2 = X(state.drawCursor.t);
+    const y1 = Yp(a.p), y2 = Yp(state.drawCursor.p);
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.08)';
+    ctx.fillRect(Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1), Math.abs(y2 - y1));
+    ctx.setLineDash([4, 3]);
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.7)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1), Math.abs(y2 - y1));
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#e7ecf3';
+    ctx.beginPath();
+    ctx.arc(x1, y1, 3, 0, Math.PI * 2);
+    ctx.fill();
+  }
   ctx.restore();
 
   /* подсказка масштаба */
@@ -1731,8 +1800,19 @@ function showTooltip(p, x, y) {
   const tip = $('#chartTooltip');
   const r = state.lastChart;
   const cur = r.currency !== undefined ? r.currency : null;
-  /* цена + время + макс/мин свечи (вертикально), без индикаторов */
-  let html = `<b>${escapeHtml(priceFmt(p[1], cur))}</b><span class="tip-time">${escapeHtml(fmtFullTick(p[0]))}</span>`;
+  /* цена + процент к закрытию предыдущей свечи + время + макс/мин */
+  let pctHtml = '';
+  const off = state.view ? state.view[0] : 0;
+  const gi = hover.idx;
+  if (gi != null && gi + off > 0 && r.points[gi + off - 1]) {
+    const prev = r.points[gi + off - 1][1];
+    if (prev > 0) {
+      const pctv = ((p[1] - prev) / prev) * 100;
+      const cls = pctv >= 0 ? 'tip-up' : 'tip-down';
+      pctHtml = `<span class="${cls}">${(pctv >= 0 ? '+' : '') + pctv.toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} %</span>`;
+    }
+  }
+  let html = `<span class="tip-price"><b>${escapeHtml(priceFmt(p[1], cur))}</b>${pctHtml}</span><span class="tip-time">${escapeHtml(fmtFullTick(p[0]))}</span>`;
   if (p.length > 5 && p[4] != null && p[5] != null) {
     html += `<span class="tip-row tip-up">Макс ${escapeHtml(numFull(p[4]))}</span>`;
     html += `<span class="tip-row tip-down">Мин ${escapeHtml(numFull(p[5]))}</span>`;
@@ -1862,10 +1942,18 @@ function buildIndicatorBar() {
   clrBtn.addEventListener('click', () => {
     if (!state.drawings) return;
     state.drawings = { lines: [], levels: [] };
+    state.measure = null;
+    state.measureAnchor = null;
     saveDrawings();
     renderChart();
   });
   bar.appendChild(clrBtn);
+
+  const measureBtn = el('button', 'ind-btn tool-btn', '📏');
+  measureBtn.dataset.tool = 'measure';
+  measureBtn.title = 'Измерить: два клика — рамка с процентами, дельтой и числом свечей';
+  measureBtn.addEventListener('click', () => setDrawTool(state.drawTool === 'measure' ? null : 'measure'));
+  bar.appendChild(measureBtn);
 
   updateIndicatorBar();
 }
@@ -2005,6 +2093,20 @@ function bindEvents() {
     if (!state.drawTool || !state.chartGeom) return;
     const rect = canvas.getBoundingClientRect();
     const d = geomToData(state.chartGeom, e.clientX - rect.left, e.clientY - rect.top);
+    if (state.drawTool === 'measure') {
+      if (state.measureAnchor) {
+        state.measure = {
+          t1: state.measureAnchor.t, p1: state.measureAnchor.p,
+          t2: d.t, p2: d.p,
+        };
+        state.measureAnchor = null;
+      } else {
+        state.measure = null; /* новое измерение с чистого листа */
+        state.measureAnchor = { t: d.t, p: d.p };
+      }
+      renderChart();
+      return;
+    }
     if (state.drawTool === 'level') {
       state.drawings.levels.push({ p: d.p });
       saveDrawings();
