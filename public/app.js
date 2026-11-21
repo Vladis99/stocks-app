@@ -143,6 +143,7 @@ const COLUMNS = [
   { key: 'price', label: 'Цена', num: true },
   { key: 'change', label: 'Изм.', num: true },
   { key: 'pct', label: 'Изм. %', num: true },
+  { key: 'fourPct', label: '4Ч %', num: true },
   { key: 'hourPct', label: 'Час %', num: true },
   { key: 'range', label: 'Диапазон', num: true },
   { key: 'spark4h', label: '4Ч' },
@@ -595,14 +596,18 @@ function buildGroupHead(g, count) {
   return tr;
 }
 
+/* Процент изменения по хвосту свечей (мини-графики «4Ч»/«Час»). */
+function tailPctOf(points) {
+  if (!points || points.length < 2) return null;
+  const first = points[0][1];
+  const last = points[points.length - 1][1];
+  return first ? (last / first - 1) * 100 : null;
+}
+
 /* Процент изменения за последний час — по тем же точкам,
    что и мини-график «Час». */
 function hourPctOf(q) {
-  const h = q && q.sparkHour;
-  if (!h || h.length < 2) return null;
-  const first = h[0][1];
-  const last = h[h.length - 1][1];
-  return first ? (last / first - 1) * 100 : null;
+  return tailPctOf(q && q.sparkHour);
 }
 
 /* Ячейка строки по ключу колонки. */
@@ -667,6 +672,14 @@ function cellFor(col, symbol, q, parts) {
       const td = el('td', 'num');
       td.appendChild(el('span', 'pill ' + (hp >= 0 ? 'up' : 'down'), pctFmt(hp)));
       td.title = 'Изменение за последний час';
+      return td;
+    }
+    case 'fourPct': {
+      const fp = tailPctOf(q.spark4h);
+      if (fp == null) return el('td', 'num muted', '—');
+      const td = el('td', 'num');
+      td.appendChild(el('span', 'pill ' + (fp >= 0 ? 'up' : 'down'), pctFmt(fp)));
+      td.title = 'Изменение за последние 4 часа';
       return td;
     }
     case 'range': {
