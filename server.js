@@ -232,6 +232,21 @@ function parseYfChart(json) {
   return { meta, points };
 }
 
+/** Китайские тикеры: суффиксы бирж + ADR на США + бумаги СПБ (HKD). */
+const CHINA_TICKERS = new Set([
+  'BABA', 'BIDU', 'JD', 'PDD', 'NTES', 'NIO', 'XPEV', 'LI', 'BILI', 'TCOM',
+  'TME', 'QFIN', 'FUTU', 'VIPS', 'ZTO', 'DQ', 'HTHT', 'EDU', 'TAL', 'YUMC',
+  'BEKE', 'IQ', 'HSAI', 'BZ', 'GDS',
+]);
+
+function isChinaTicker(ticker, meta) {
+  const t = String(ticker).toUpperCase();
+  if (/\.(SS|SZ|HK)$/.test(t)) return true;
+  if (CHINA_TICKERS.has(t)) return true;
+  const ex = String((meta && (meta.fullExchangeName || meta.exchangeName)) || '').toLowerCase();
+  return ex.includes('shanghai') || ex.includes('shenzhen') || ex.includes('hkse') || ex.includes('hong kong');
+}
+
 /** Категория инструмента Yahoo для группировки списка наблюдения. */
 function yfCategory(instrumentType) {
   const t = String(instrumentType || '').toUpperCase();
@@ -255,11 +270,14 @@ async function yahooQuote(ticker) {
     : (meta.previousClose != null ? meta.previousClose : null);
   if (price == null) throw notFoundErr('Yahoo не вернул цену');
 
+  let category = yfCategory(meta.instrumentType);
+  if (category === 'america' && isChinaTicker(ticker, meta)) category = 'china';
+
   const data = {
     source: 'YF',
     notFound: false,
     symbol: ticker,
-    category: yfCategory(meta.instrumentType),
+    category,
     name: meta.longName || meta.shortName || ticker,
     fullName: meta.longName || meta.shortName || ticker,
     exchange: meta.fullExchangeName || meta.exchangeName || '',
@@ -682,7 +700,9 @@ async function spbQuote(ticker) {
     notFound: false,
     symbol: 'SPB:' + ticker,
     kind,
-    category: kind === 'rus' ? 'russia' : 'america',
+    category: kind === 'rus'
+      ? 'russia'
+      : ((row.currPrice === 'HKD' || CHINA_TICKERS.has(ticker)) ? 'china' : 'america'),
     name: row.fullnameRu || ticker,
     fullName: row.fullnameRu || ticker,
     exchange: 'СПБ Биржа',
