@@ -1352,8 +1352,11 @@ function renderChart() {
 
   const iw = W - pad.l - pad.r;
   const t0 = pts[0][0];
-  const t1 = pts[pts.length - 1][0];
-  const spanT = (t1 - t0) || 1;
+  const tLast = pts[pts.length - 1][0];
+  /* воздух справа: 15% оси времени за последней свечой —
+     туда продлеваются тренды, читаются уровни, кликаются якоря */
+  const spanT = (((tLast - t0) || 1) * 1.15) || 1;
+  const t1 = t0 + spanT;
   const X = (t) => pad.l + ((t - t0) / spanT) * iw;
 
   /* ---------- панель цены ---------- */
@@ -1422,14 +1425,14 @@ function renderChart() {
       ctx.fillRect(xC - bodyW / 2, top, bodyW, bh);
     }
   } else {
-    /* заливка под линией цены */
+    /* заливка под линией цены (не заходит в «воздух» справа) */
     const grad = ctx.createLinearGradient(0, priceTop, 0, priceTop + priceH);
     grad.addColorStop(0, hexA(color, 0.28));
     grad.addColorStop(1, hexA(color, 0));
     ctx.beginPath();
     ctx.moveTo(X(t0), Yp(closes[0]));
     for (let i = 1; i < pts.length; i++) ctx.lineTo(X(pts[i][0]), Yp(closes[i]));
-    ctx.lineTo(X(t1), priceTop + priceH);
+    ctx.lineTo(X(tLast), priceTop + priceH);
     ctx.lineTo(X(t0), priceTop + priceH);
     ctx.closePath();
     ctx.fillStyle = grad;
@@ -1637,7 +1640,7 @@ function renderChart() {
 
   ctx.fillStyle = color;
   ctx.beginPath();
-  ctx.arc(X(t1), lastY, 3.5, 0, Math.PI * 2);
+  ctx.arc(X(tLast), lastY, 3.5, 0, Math.PI * 2);
   ctx.fill();
 
   const label = numShort(lastV);
