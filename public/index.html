@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stocks — дашборд котировок</title>
+<meta name="description" content="Мини-дашборд для отслеживания котировок акций: список наблюдения, автообновление, графики по каждому тикеру.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📈</text></svg>">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="logo">📈</span>
+    <span>Stocks</span>
+    <span class="brand-sub">дашборд котировок</span>
+  </div>
+  <div class="controls">
+    <span id="connBadge" class="badge">…</span>
+    <span class="muted" id="lastUpdate"></span>
+    <span class="muted" id="countdown"></span>
+    <label class="sel-label">обновление:
+      <select id="intervalSelect"></select>
+    </label>
+    <button id="refreshBtn" class="btn">Обновить</button>
+  </div>
+</header>
+
+<main>
+  <section class="card">
+    <div class="card-head">
+      <h2>Список наблюдения</h2>
+      <div class="add-wrap">
+        <input id="symbolInput" placeholder="Тикер: AAPL, SBER.ME, ^GSPC, BTC-USD…" autocomplete="off" spellcheck="false">
+        <ul id="suggestList" class="suggest" hidden></ul>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table class="watch">
+        <thead>
+          <tr>
+            <th>Тикер</th>
+            <th>Название</th>
+            <th class="num">Цена</th>
+            <th class="num">Изм.</th>
+            <th class="num">Изм. %</th>
+            <th class="num">Дн. диапазон</th>
+            <th></th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody id="watchBody"></tbody>
+      </table>
+    </div>
+    <div id="emptyState" class="empty" hidden>
+      <p>Список пуст — добавьте тикер в поле выше или выберите популярный:</p>
+      <div class="chips" id="chips"></div>
+    </div>
+  </section>
+
+  <section id="detailPanel" class="card detail" hidden>
+    <div class="detail-head">
+      <div class="detail-title">
+        <h2 id="detailSymbol"></h2>
+        <div id="detailName" class="muted"></div>
+      </div>
+      <div class="detail-price">
+        <span id="detailPrice">…</span>
+        <span id="detailChange" class="pill"></span>
+      </div>
+      <button id="closeDetail" class="btn icon" title="Закрыть">✕</button>
+    </div>
+    <div class="range-bar" id="rangeBar"></div>
+    <div id="chartWrap" class="chart-wrap">
+      <canvas id="detailChart"></canvas>
+      <div id="chartStatus" class="chart-status" hidden>Загрузка…</div>
+      <div id="chartTooltip" class="chart-tip" hidden></div>
+    </div>
+    <div id="detailMeta" class="meta-row"></div>
+  </section>
+</main>
+
+<footer class="foot">
+  Данные: Yahoo Finance (через локальный прокси-сервер). При недоступности сети показываются демо-данные.<br>
+  Информация носит ознакомительный характер и не является инвестиционной рекомендацией.
+</footer>
+
+<div id="toasts"></div>
+
+<script src="app.js"></script>
+</body>
+</html>

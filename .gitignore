@@ -1,0 +1,19 @@
+# Зависимости
+node_modules/
+
+# Логи и временные файлы
+*.log
+*.tmp
+
+# Локальные конфиги и секреты
+.env
+.env.*
+
+# ОС
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Редакторы
+.idea/
+.vscode/

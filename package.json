@@ -1,0 +1,15 @@
+{
+  "name": "stocks-app",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Мини-дашборд для просмотра и отслеживания котировок акций (Yahoo Finance через локальный прокси, демо-режим без сети)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": ["stocks", "quotes", "dashboard", "yahoo-finance", "vanilla-js"],
+  "license": "MIT"
+}
