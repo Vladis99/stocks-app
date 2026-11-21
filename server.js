@@ -60,9 +60,10 @@ const MOEX_SPARK_TTL = 60_000;
 const SPB_LIST_TTL = 15_000;
 
 /* диапазоны графиков; 4h собирается агрегацией часовых свечей */
-const RANGES = ['1d', '4h', '1w', '1mo', '6mo', '1y', '5y'];
+const RANGES = ['1d', '1h', '4h', '1mo', '6mo', '1y', '1w', '5y'];
 const YF_RANGE = {
   '1d': { range: '1d', interval: '5m' },
+  '1h': { range: '1mo', interval: '1h' },
   '4h': { range: '3mo', interval: '1h' },
   '1w': { range: '2y', interval: '1wk' },
   '1mo': { range: '1mo', interval: '1d' },
@@ -72,6 +73,7 @@ const YF_RANGE = {
 };
 const MOEX_RANGE = {
   '1d': { interval: '10', label: '10m', days: null },
+  '1h': { interval: '60', label: '1h', days: 20 },
   '4h': { interval: '60', label: '4h', days: 45 },
   '1w': { interval: '7', label: '1wk', days: 760 },
   '1mo': { interval: '24', label: '1d', days: 35 },

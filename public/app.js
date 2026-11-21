@@ -132,11 +132,12 @@ const INTERVALS = [
 const DEFAULT_RANGE = '4h';
 const RANGES = [
   { key: '1d', label: '1Д', title: '10-минутные свечи текущей сессии' },
+  { key: '1h', label: '1Ч', title: 'Часовые свечи (~20 дней)' },
   { key: '4h', label: '4Ч', title: '4-часовые свечи (~45 дней)' },
-  { key: '1w', label: 'Нед', title: 'Недельные свечи за 2 года' },
   { key: '1mo', label: '1М', title: 'Дневные свечи за месяц' },
   { key: '6mo', label: '6М', title: 'Дневные свечи за полгода' },
   { key: '1y', label: '1Г', title: 'Дневные свечи за год' },
+  { key: '1w', label: 'Нед', title: 'Недельные свечи за 2 года' },
   { key: '5y', label: '5Л', title: 'Месячные свечи за 5 лет' },
 ];
 
@@ -690,7 +691,7 @@ function renderAnalytics(r) {
     const mean = rets.reduce((a, b) => a + b, 0) / rets.length;
     const variance = rets.reduce((a, b) => a + (b - mean) ** 2, 0) / rets.length;
     const sd = Math.sqrt(variance);
-    const minutes = ({ '5m': 5, '10m': 10, '15m': 15, '30m': 30, '60m': 60, '4h': 240 })[r.interval] || null;
+    const minutes = ({ '5m': 5, '10m': 10, '15m': 15, '30m': 30, '60m': 60, '1h': 60, '4h': 240 })[r.interval] || null;
     const perYear = ({ '1d': 252, '1wk': 52, '1mo': 12 })[r.interval] || (minutes ? 252 * (390 / minutes) : 252);
     annVol = sd * Math.sqrt(perYear) * 100;
   }
@@ -746,7 +747,7 @@ function fmtTick(ts) {
   if (state.range === '1d') {
     return d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
   }
-  if (state.range === '4h') {
+  if (state.range === '4h' || state.range === '1h') {
     return d.toLocaleDateString('ru-RU', { day: '2-digit', month: 'short' })
       + ' ' + d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
   }
@@ -757,7 +758,7 @@ function fmtTick(ts) {
 function fmtFullTick(ts) {
   const d = new Date(ts);
   const date = d.toLocaleDateString('ru-RU', { day: '2-digit', month: 'long' });
-  if (state.range === '1d' || state.range === '4h') {
+  if (state.range === '1d' || state.range === '1h' || state.range === '4h') {
     return `${date}, ${d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}`;
   }
   return date + (state.range === '5y' ? ' ' + d.getFullYear() : '');
