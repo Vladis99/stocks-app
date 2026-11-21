@@ -118,21 +118,28 @@ const LS_SYMBOLS = 'stocks-app.watchlist.v1';
 const LS_INTERVAL = 'stocks-app.interval.v1';
 const LS_INDICATORS = 'stocks-app.indicators.v1';
 const LS_CHART_STYLE = 'stocks-app.chartstyle.v1';
-const LS_GROUPS = 'stocks-app.groups.v1';
 const LS_DRAWINGS = 'stocks-app.drawings.v1';
 const LS_RANGE = 'stocks-app.range.v1';
 const LS_ALERTS = 'stocks-app.alerts.v1';
 
-/* Группы списка наблюдения (в порядке отображения). */
-const GROUP_DEFS = [
-  { key: 'commodity', label: 'Товарка' },
-  { key: 'crypto', label: 'Крипта' },
-  { key: 'forex', label: 'Валюты' },
-  { key: 'russia', label: 'Рынок РФ' },
-  { key: 'index', label: 'Индексы' },
-  { key: 'america', label: 'Америка' },
-  { key: 'china', label: 'Китай' },
-  { key: 'other', label: 'Прочее' },
+/* Группы списка наблюдения — пользовательские: [{id, name, auto}].
+   Создаются кнопкой «+ Группа», тикеры распределяются перетаскиванием.
+   «Без группы» — неявная секция в конце для нераспределённых. */
+const LS_USER_GROUPS = 'stocks-app.usergroups.v1';
+const LS_ASSIGN = 'stocks-app.assign.v1';
+const LS_ASSIGN_MIGRATED = 'stocks-app.assign.migrated.v1';
+
+/* Стартовый набор групп (создаётся один раз, дальше можно переименовывать
+   и удалять); seed — ключ авто-категории для ОДНОКРАТНОЙ раскладки
+   существующих тикеров при переходе на ручные группы. */
+const GROUP_SEED = [
+  { seed: 'commodity', name: 'Товарка' },
+  { seed: 'crypto', name: 'Крипта' },
+  { seed: 'forex', name: 'Валюты' },
+  { seed: 'russia', name: 'Рынок РФ' },
+  { seed: 'index', name: 'Индексы' },
+  { seed: 'america', name: 'Америка' },
+  { seed: 'china', name: 'Китай' },
 ];
 
 /* Колонки списка наблюдения: порядок — перетаскиванием заголовков,
@@ -201,12 +208,15 @@ const state = {
   lastChart: null,        // последний ответ /api/chart
   chartGeom: null,       // геометрия отрисовки для ховера
   indicators: { volume: true, rsi: true, macd: true, ema: true },
-  groupOverrides: {},   // symbol -> категория, заданная вручную перетаскиванием
+  userGroups: null,     // пользовательские группы: [{id, name, auto, seed?}]
+  assign: {},           // symbol -> id группы (нет записи = «Без группы»)
   colOrder: null,       // порядок колонок таблицы
   colHidden: null,      // Set скрытых колонок
   cutOpen: false,       // открыт ли авторазрез
   alerts: [],           // алерты по цене: {id, symbol, level, dir, state, firedAt, priceAtFire}
   alertsUnread: 0,      // сработавшие, не просмотренные
+  userGroups: null,     // пользовательские группы: [{id, name, auto, seed?}]
+  assign: {},           // symbol -> id группы (нет записи = «Без группы»)
   view: null,           // окно графика [i0, i1] при зуме (null = всё)
   drawTool: null,       // 'line' | 'level' | null
   drawPts: [],          // якоря строящейся линии
@@ -356,36 +366,66 @@ function guessCategory(symbol) {
   return 'america';
 }
 
-function autoCategory(symbol) {
-  const q = state.quotes.get(symbol);
-  return (q && q.category) || guessCategory(symbol);
+/* ---------- Пользовательские группы: хранение и перенос тикеров ---------- */
+
+function saveUserGroups() { saveLS(LS_USER_GROUPS, state.userGroups); }
+function saveAssign() { saveLS(LS_ASSIGN, state.assign); }
+
+function initUserGroups() {
+  const saved = loadLS(LS_USER_GROUPS, null);
+  if (Array.isArray(saved) && saved.length && saved.every((g) => g && g.id && g.name)) {
+    state.userGroups = saved.map((g) => ({
+      id: g.id,
+      name: String(g.name),
+      auto: g.auto !== false,
+      seed: g.seed || null,
+    }));
+  } else {
+    state.userGroups = GROUP_SEED.map((g, i) => ({
+      id: 'g' + Date.now() + i,
+      name: g.name,
+      auto: true,
+      seed: g.seed,
+    }));
+    saveUserGroups();
+  }
+  const savedAssign = loadLS(LS_ASSIGN, null);
+  state.assign = (savedAssign && typeof savedAssign === 'object' && !Array.isArray(savedAssign)) ? savedAssign : {};
 }
 
-/* Итоговая категория: ручной перенос > данные биржи > эвристика. */
-function effectiveCategory(symbol) {
-  const ov = state.groupOverrides[symbol];
-  if (ov && GROUP_DEFS.some((g) => g.key === ov)) return ov;
-  const q = state.quotes.get(symbol);
-  if (q && (q.notFound || q.unavailable)) return 'other';
-  if (q && q.category) return q.category;
-  return guessCategory(symbol);
+/* Однократная раскладка существующих тикеров по категориям бирж при
+   переходе на ручные группы — последнее авто-определение. */
+function maybeMigrateAssignments() {
+  if (loadLS(LS_ASSIGN_MIGRATED, false)) return;
+  saveLS(LS_ASSIGN_MIGRATED, true);
+  let changed = false;
+  for (const s of state.symbols) {
+    if (state.assign[s]) continue;
+    const q = state.quotes.get(s);
+    const cat = (q && q.category) || guessCategory(s);
+    const g = state.userGroups.find((t) => t.seed === cat);
+    if (g) { state.assign[s] = g.id; changed = true; }
+  }
+  if (changed) saveAssign();
 }
 
-function symbolsOfGroup(key) {
-  return state.symbols.filter((s) => effectiveCategory(s) === key);
+/* Тикеры группы (gid == null — «Без группы»). */
+function symbolsOfGroup(gid) {
+  return state.symbols.filter((s) => (gid == null
+    ? (state.assign[s] == null || !state.userGroups.some((g) => g.id === state.assign[s]))
+    : state.assign[s] === gid));
 }
 
-function setGroupOverride(symbol, catKey) {
-  if (catKey === autoCategory(symbol)) delete state.groupOverrides[symbol];
-  else state.groupOverrides[symbol] = catKey;
-  saveLS(LS_GROUPS, state.groupOverrides);
-}
-
-/* Перестановка внутри списка (before — вставить перед target). */
+/* Перестановка внутри списка (before — вставить перед target);
+   бросок на строку другой группы переносит тикер туда. */
 function moveSymbol(src, target, before) {
   if (!src || src === target) return;
-  if (effectiveCategory(src) !== effectiveCategory(target)) {
-    setGroupOverride(src, effectiveCategory(target));
+  const srcG = state.assign[src];
+  const tgtG = state.assign[target];
+  if (srcG !== tgtG) {
+    if (tgtG == null) delete state.assign[src];
+    else state.assign[src] = tgtG;
+    saveAssign();
   }
   const from = state.symbols.indexOf(src);
   if (from === -1) return;
@@ -398,13 +438,15 @@ function moveSymbol(src, target, before) {
   renderWatchlist();
 }
 
-/* Перенос в группу (на заголовок) — в начало группы. */
-function moveToGroup(src, catKey) {
+/* Перенос тикера на заголовок группы — в начало группы. */
+function moveToGroup(src, gid) {
   if (!src) return;
-  setGroupOverride(src, catKey);
+  if (gid == null) delete state.assign[src];
+  else state.assign[src] = gid;
+  saveAssign();
   const from = state.symbols.indexOf(src);
   if (from !== -1) state.symbols.splice(from, 1);
-  const idx = state.symbols.findIndex((s) => effectiveCategory(s) === catKey);
+  const idx = state.symbols.findIndex((s) => (gid == null ? state.assign[s] == null : state.assign[s] === gid));
   if (idx === -1) state.symbols.push(src);
   else state.symbols.splice(idx, 0, src);
   saveLS(LS_SYMBOLS, state.symbols);
@@ -559,13 +601,17 @@ function renderWatchlist() {
   body.textContent = '';
   $('#emptyState').hidden = state.symbols.length > 0;
 
-  for (const g of GROUP_DEFS) {
-    const syms = symbolsOfGroup(g.key);
-    if (!syms.length) continue;
-    body.appendChild(buildGroupHead(g, syms.length));
-    for (const symbol of syms) {
-      body.appendChild(buildRow(symbol, state.quotes.get(symbol)));
-    }
+  /* пользовательские группы — видны всегда (даже пустые), чтобы можно было
+     перетащить тикеры; порядок = порядок создания */
+  for (const g of state.userGroups) {
+    const syms = symbolsOfGroup(g.id);
+    body.appendChild(buildGroupHead(g, syms.length, false));
+    for (const symbol of syms) body.appendChild(buildRow(symbol, state.quotes.get(symbol)));
+  }
+  const unassigned = symbolsOfGroup(null);
+  if (unassigned.length) {
+    body.appendChild(buildGroupHead({ id: null, name: 'Без группы', auto: true }, unassigned.length, true));
+    for (const symbol of unassigned) body.appendChild(buildRow(symbol, state.quotes.get(symbol)));
   }
 
   const newPrices = new Map();
@@ -575,14 +621,65 @@ function renderWatchlist() {
   state.lastPrices = newPrices;
 }
 
-function buildGroupHead(g, count) {
+function buildGroupHead(g, count, isUnassigned) {
   const tr = el('tr', 'group-head');
   const td = el('td');
   td.colSpan = visibleColumns().length;
-  td.appendChild(el('span', 'group-title', g.label));
+  td.appendChild(el('span', 'group-title', g.name));
   td.appendChild(el('span', 'group-count', String(count)));
+
+  if (!isUnassigned) {
+    const tools = el('span', 'group-tools');
+    /* пауза/пуск автообновления котировок группы */
+    const autoBtn = el('button', 'gtool' + (g.auto ? ' on' : ''), g.auto ? '⏸' : '▶');
+    autoBtn.title = g.auto
+      ? 'Автообновление котировок группы включено — клик: пауза'
+      : 'Котировки группы на паузе — клик: обновлять автоматически';
+    autoBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      g.auto = !g.auto;
+      saveUserGroups();
+      renderWatchlist();
+      toast(g.auto
+        ? `Группа «${g.name}» — автообновление включено`
+        : `Группа «${g.name}» на паузе (кнопка «Обновить» обновит вручную)`);
+    });
+    tools.appendChild(autoBtn);
+
+    const ren = el('button', 'gtool', '✎');
+    ren.title = 'Переименовать группу';
+    ren.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const name = window.prompt('Название группы', g.name);
+      if (name && name.trim()) {
+        g.name = name.trim();
+        saveUserGroups();
+        renderWatchlist();
+      }
+    });
+    tools.appendChild(ren);
+
+    const del = el('button', 'gtool', '✕');
+    del.title = 'Удалить группу (тикеры останутся «Без группы»)';
+    del.addEventListener('click', (e) => {
+      e.stopPropagation();
+      let moved = 0;
+      for (const s of state.symbols) {
+        if (state.assign[s] === g.id) { delete state.assign[s]; moved += 1; }
+      }
+      state.userGroups = state.userGroups.filter((t) => t !== g);
+      saveUserGroups();
+      saveAssign();
+      renderWatchlist();
+      if (moved) toast(`Группа «${g.name}» удалена — ${moved} тикер(ов) без группы`);
+    });
+    tools.appendChild(del);
+
+    td.appendChild(tools);
+  }
   tr.appendChild(td);
-  /* приём перетаскивания: перенос тикера в эту группу */
+
+  /* приём перетаскивания: перенос тикера в эту группу (в начало) */
   tr.addEventListener('dragover', (e) => {
     if (!drag.symbol) return;
     e.preventDefault();
@@ -593,7 +690,7 @@ function buildGroupHead(g, count) {
   tr.addEventListener('drop', (e) => {
     e.preventDefault();
     tr.classList.remove('drop-into');
-    if (drag.symbol) moveToGroup(drag.symbol, g.key);
+    if (drag.symbol) moveToGroup(drag.symbol, isUnassigned ? null : g.id);
     drag.symbol = null;
   });
   return tr;
@@ -789,43 +886,55 @@ function removeSymbol(sym) {
 
 /* ================= Обновление котировок ================= */
 
-async function refreshNow() {
+/* Тикеры для автообновления: паузные группы исключаются,
+   «Без группы» обновляется всегда. */
+function autoSymbols() {
+  const active = new Set(state.userGroups.filter((g) => g.auto !== false).map((g) => g.id));
+  return state.symbols.filter((s) => {
+    const gid = state.assign[s];
+    return gid == null || active.has(gid);
+  });
+}
+
+async function refreshNow(fetchAll) {
   scheduleNext();
-  if (!state.symbols.length) {
-    state.quotes.clear();
-    renderWatchlist();
-    updateBadge();
-    return;
-  }
-  const url = '/api/quotes?symbols=' + encodeURIComponent(state.symbols.join(','));
-  try {
-    const data = await fetchJSON(url);
-    const map = new Map();
-    for (const q of data.quotes || []) {
-      let key = q.symbol;
-      /* авто-резолв: сервер мог определить биржу — запоминаем на будущее */
-      if (q.resolved && q.resolved !== q.symbol) {
-        const i = state.symbols.indexOf(q.symbol);
-        if (i !== -1) {
-          state.symbols[i] = q.resolved;
-          saveLS(LS_SYMBOLS, state.symbols);
+  const fetchSyms = fetchAll ? state.symbols.slice() : autoSymbols();
+  if (fetchSyms.length) {
+    const url = '/api/quotes?symbols=' + encodeURIComponent(fetchSyms.join(','));
+    try {
+      const data = await fetchJSON(url);
+      /* слияние: котировки групп на паузе сохраняют последние значения */
+      const map = new Map(state.quotes);
+      for (const q of data.quotes || []) {
+        let key = q.symbol;
+        /* авто-резолв: сервер мог определить биржу — запоминаем на будущее */
+        if (q.resolved && q.resolved !== q.symbol) {
+          const i = state.symbols.indexOf(q.symbol);
+          if (i !== -1) {
+            state.symbols[i] = q.resolved;
+            if (state.assign[q.symbol] != null) state.assign[q.resolved] = state.assign[q.symbol];
+            delete state.assign[q.symbol];
+            saveLS(LS_SYMBOLS, state.symbols);
+            saveAssign();
+          }
+          key = q.resolved;
+          q.symbol = key;
         }
-        key = q.resolved;
-        q.symbol = key;
+        map.set(key, q);
       }
-      map.set(key, q);
+      state.quotes = map;
+      state.online = true;
+      checkAlerts(); /* пороги алертов проверяем на каждом обновлении */
+      maybeMigrateAssignments(); /* однократная раскладка по категориям бирж */
+      renderWatchlist();
+      $('#lastUpdate').textContent = 'обновлено ' + new Date().toLocaleTimeString('ru-RU');
+      if (state.selected && state.lastChart) {
+        renderDetailHeader(state.lastChart);
+      }
+    } catch (err) {
+      state.online = false;
+      toast('Не удалось обновить котировки: ' + err.message);
     }
-    state.quotes = map;
-    state.online = true;
-    checkAlerts(); /* пороги алертов проверяем на каждом обновлении */
-    renderWatchlist();
-    $('#lastUpdate').textContent = 'обновлено ' + new Date().toLocaleTimeString('ru-RU');
-    if (state.selected && state.lastChart) {
-      renderDetailHeader(state.lastChart);
-    }
-  } catch (err) {
-    state.online = false;
-    toast('Не удалось обновить котировки: ' + err.message);
   }
   updateBadge();
 }
@@ -2258,6 +2367,25 @@ function buildChips() {
   }
 }
 
+/* ---------- Создание своей группы ---------- */
+
+function createGroupFromInput() {
+  const inp = $('#groupNewName');
+  const name = inp.value.trim();
+  if (!name) { toast('Введите название группы'); return; }
+  state.userGroups.push({
+    id: 'g' + Date.now() + Math.floor(Math.random() * 1000),
+    name,
+    auto: true,
+    seed: null,
+  });
+  saveUserGroups();
+  inp.value = '';
+  $('#groupNewPanel').hidden = true;
+  renderWatchlist();
+  toast(`Группа «${name}» создана — перетащите в неё тикеры`);
+}
+
 /* ================= Инициализация ================= */
 
 function bindEvents() {
@@ -2277,7 +2405,18 @@ function bindEvents() {
   });
   input.addEventListener('blur', () => setTimeout(hideSuggest, 150));
 
-  $('#refreshBtn').addEventListener('click', () => refreshNow());
+  $('#refreshBtn').addEventListener('click', () => refreshNow(true)); /* вручную — все группы */
+
+  $('#groupNewBtn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const p = $('#groupNewPanel');
+    p.hidden = !p.hidden;
+    if (!p.hidden) $('#groupNewName').focus();
+  });
+  $('#groupNewOk').addEventListener('click', createGroupFromInput);
+  $('#groupNewName').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') createGroupFromInput();
+  });
 
   $('#colsBtn').addEventListener('click', (e) => {
     e.stopPropagation();
@@ -2296,6 +2435,7 @@ function bindEvents() {
     if (e.target && e.target.closest) {
       if (!e.target.closest('.cols-wrap')) toggleColsPanel(false);
       if (!e.target.closest('.alerts-wrap')) toggleAlertsPanel(false);
+      if (!e.target.closest('.group-new-wrap')) $('#groupNewPanel').hidden = true;
       if (!e.target.closest('#alertForm')) closeAlertForm();
     }
   });
@@ -2517,8 +2657,7 @@ function init() {
   state.alertsUnread = state.alerts.filter((a) => a.state === 'fired').length;
   renderAlertsBadge();
 
-  let overrides = loadLS(LS_GROUPS, {});
-  state.groupOverrides = (overrides && typeof overrides === 'object' && !Array.isArray(overrides)) ? overrides : {};
+  initUserGroups();
 
   buildIntervalSelect();
   buildRangeBar();
@@ -2528,7 +2667,7 @@ function init() {
   renderTableHead();
   bindEvents();
   renderWatchlist();
-  refreshNow();
+  refreshNow(true); /* старт — обновляем всё, дальше таймер только активные группы */
   setInterval(tick, 1000);
 }
 
