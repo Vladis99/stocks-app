@@ -120,6 +120,7 @@ const LS_INDICATORS = 'stocks-app.indicators.v1';
 const LS_CHART_STYLE = 'stocks-app.chartstyle.v1';
 const LS_GROUPS = 'stocks-app.groups.v1';
 const LS_DRAWINGS = 'stocks-app.drawings.v1';
+const LS_RANGE = 'stocks-app.range.v1';
 
 /* Группы списка наблюдения (в порядке отображения). */
 const GROUP_DEFS = [
@@ -161,6 +162,7 @@ const INTERVALS = [
 /* 4-часовик открывается по умолчанию при клике по тикеру */
 const DEFAULT_RANGE = '4h';
 /* Панель таймфреймов по возрастанию размера свечи: подпись = размер свечи.
+   Выбранный таймфрейм сохраняется при переключении тикеров; по умолчанию 4Ч.
    10М — 10-минутки текущей сессии; 1Д — дневные свечи за год; 1Н — недельные за 2 года; 1М — месячные за 5 лет. */
 const RANGES = [
   { key: '1d', label: '10М', title: '10-минутные свечи текущей сессии' },
@@ -868,7 +870,7 @@ function renderSuggest(items) {
 
 function openDetail(symbol) {
   state.selected = symbol;
-  state.range = DEFAULT_RANGE; /* по умолчанию открываем 4-часовик */
+  /* таймфрейм не сбрасываем — сохраняется при переключении тикеров */
   hover.idx = null;
   const panel = $('#detailPanel');
   panel.hidden = false;
@@ -1747,6 +1749,7 @@ function buildRangeBar() {
     b.addEventListener('click', () => {
       if (state.range === r.key) return;
       state.range = r.key;
+      saveLS(LS_RANGE, r.key);
       hover.idx = null;
       updateRangeBar();
       loadChart();
@@ -2035,6 +2038,10 @@ function init() {
   let iv = Number(loadLS(LS_INTERVAL, 15));
   if (!INTERVALS.some((i) => i.v === iv)) iv = 15;
   state.intervalSec = iv;
+
+  let rng = loadLS(LS_RANGE, DEFAULT_RANGE);
+  if (!RANGES.some((x) => x.key === rng)) rng = DEFAULT_RANGE;
+  state.range = rng;
 
   const savedInd = loadLS(LS_INDICATORS, null);
   if (savedInd && typeof savedInd === 'object') {
