@@ -57,13 +57,18 @@ const MOEX_SPARK_TTL = 60_000;
 const SPB_LIST_TTL = 15_000;
 
 /* диапазоны графиков */
-const RANGES = ['1d', '5d', '1mo', '6mo', '1y', '5y'];
+const RANGES = ['1d', '1w', '1mo', '6mo', '1y', '5y'];
 const YF_RANGE = {
-  '1d': '5m', '5d': '15m', '1mo': '1d', '6mo': '1d', '1y': '1d', '5y': '1wk',
+  '1d': { range: '1d', interval: '5m' },
+  '1w': { range: '2y', interval: '1wk' },
+  '1mo': { range: '1mo', interval: '1d' },
+  '6mo': { range: '6mo', interval: '1d' },
+  '1y': { range: '1y', interval: '1d' },
+  '5y': { range: '5y', interval: '1wk' },
 };
 const MOEX_RANGE = {
   '1d': { interval: '10', label: '10m', days: null },
-  '5d': { interval: '60', label: '60m', days: 12 },
+  '1w': { interval: '7', label: '1wk', days: 760 },
   '1mo': { interval: '24', label: '1d', days: 35 },
   '6mo': { interval: '24', label: '1d', days: 195 },
   '1y': { interval: '24', label: '1d', days: 380 },
@@ -208,8 +213,8 @@ async function yahooQuote(ticker) {
 }
 
 async function yahooHistory(ticker, range) {
-  const interval = YF_RANGE[range] || '1d';
-  const { meta, points } = parseYfChart(await getJSON(yfChartUrl(ticker, range, interval)));
+  const cfg = YF_RANGE[range] || YF_RANGE['1mo'];
+  const { meta, points } = parseYfChart(await getJSON(yfChartUrl(ticker, cfg.range, cfg.interval)));
   return {
     points,
     currency: meta.currency || 'USD',
@@ -871,7 +876,7 @@ async function getHistory(raw, range) {
       const data = await spbHistory(parsed.ticker, rng);
       const interval = (await spbList('rus')).has(parsed.ticker)
         ? (MOEX_RANGE[rng] || MOEX_RANGE['1mo']).label
-        : (YF_RANGE[rng] || '1d');
+        : (YF_RANGE[rng] || YF_RANGE['1mo']).interval;
       return { symbol: rawUp, range: rng, interval, demo: false, ...data };
     } catch (err) {
       log(`История для ${rawUp} недоступна: ${err.message}`);
@@ -881,7 +886,7 @@ async function getHistory(raw, range) {
 
   try {
     const data = await yahooHistory(parsed.ticker, rng);
-    return { symbol: rawUp, range: rng, interval: YF_RANGE[rng] || '1d', demo: false, chartSource: 'Yahoo Finance', ...data };
+    return { symbol: rawUp, range: rng, interval: (YF_RANGE[rng] || YF_RANGE['1mo']).interval, demo: false, chartSource: 'Yahoo Finance', ...data };
   } catch (err) {
     if (err.code === 'NOT_FOUND') {
       try {
@@ -897,7 +902,7 @@ async function getHistory(raw, range) {
       throw nf;
     }
     log(`Yahoo недоступен для ${rawUp}: ${err.message}`);
-    return { symbol: rawUp, range: rng, interval: YF_RANGE[rng] || '1d', demo: true, chartSource: 'Демо', ...demoHistory(rawUp, rng) };
+    return { symbol: rawUp, range: rng, interval: (YF_RANGE[rng] || YF_RANGE['1mo']).interval, demo: true, chartSource: 'Демо', ...demoHistory(rawUp, rng) };
   }
 }
 

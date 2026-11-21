@@ -117,6 +117,7 @@ const DEFAULT_SYMBOLS = ['AAPL', 'MSFT', 'NVDA', 'MOEX:IMOEX', 'MOEX:SBER', 'SPB
 const POPULAR = ['AAPL', 'NVDA', 'MOEX:IMOEX', 'MOEX:SBER', 'MOEX:GAZP', 'SPB:TSLA', 'BTC-USD'];
 const LS_SYMBOLS = 'stocks-app.watchlist.v1';
 const LS_INTERVAL = 'stocks-app.interval.v1';
+const LS_INDICATORS = 'stocks-app.indicators.v1';
 
 const INTERVALS = [
   { v: 5, label: '5 сек' },
@@ -129,11 +130,18 @@ const INTERVALS = [
 
 const RANGES = [
   { key: '1d', label: '1Д' },
-  { key: '5d', label: '5Д' },
+  { key: '1w', label: 'Нед' },
   { key: '1mo', label: '1М' },
   { key: '6mo', label: '6М' },
   { key: '1y', label: '1Г' },
   { key: '5y', label: '5Л' },
+];
+
+const INDICATOR_DEFS = [
+  { key: 'volume', label: 'Объём', title: 'Гистограмма объёма торгов' },
+  { key: 'rsi', label: 'RSI', title: 'Индекс относительной силы (период 14)' },
+  { key: 'macd', label: 'MACD', title: 'MACD (12, 26, 9): линия, сигнальная, гистограмма' },
+  { key: 'ema', label: 'EMA', title: 'EMA 20 и EMA 50 поверх цены' },
 ];
 
 const state = {
@@ -142,16 +150,72 @@ const state = {
   online: true,
   quotes: new Map(),     // symbol -> quote
   lastPrices: new Map(),  // symbol -> прошлая цена (для «мигалки»)
-  selected: null,         // тикер в детальном просмотре
+  selected: null,        // тикер в детальном просмотре
   range: '1mo',
   lastChart: null,        // последний ответ /api/chart
+  lastInd: null,         // посчитанные индикаторы для последнего графика
   chartGeom: null,       // геометрия отрисовки для ховера
+  indicators: { volume: true, rsi: true, macd: true, ema: true },
   timerId: null,
   nextTickAt: 0,
   searchSeq: 0,
 };
 
 const hover = { idx: null };
+
+/* ================= Индикаторы ================= */
+
+function calcEMA(closes, period) {
+  const out = new Array(closes.length).fill(null);
+  if (closes.length < period) return out;
+  let sum = 0;
+  for (let i = 0; i < period; i++) sum += closes[i];
+  let prev = sum / period;
+  out[period - 1] = prev;
+  const k = 2 / (period + 1);
+  for (let i = period; i < closes.length; i++) {
+    prev = closes[i] * k + prev * (1 - k);
+    out[i] = prev;
+  }
+  return out;
+}
+
+function calcRSI(closes, period = 14) {
+  const out = new Array(closes.length).fill(null);
+  if (closes.length <= period) return out;
+  let gains = 0, losses = 0;
+  for (let i = 1; i <= period; i++) {
+    const d = closes[i] - closes[i - 1];
+    if (d >= 0) gains += d; else losses -= d;
+  }
+  let avgG = gains / period;
+  let avgL = losses / period;
+  out[period] = avgL === 0 ? 100 : 100 - 100 / (1 + avgG / avgL);
+  for (let i = period + 1; i < closes.length; i++) {
+    const d = closes[i] - closes[i - 1];
+    const g = d > 0 ? d : 0;
+    const l = d < 0 ? -d : 0;
+    avgG = (avgG * (period - 1) + g) / period;
+    avgL = (avgL * (period - 1) + l) / period;
+    out[i] = avgL === 0 ? 100 : 100 - 100 / (1 + avgG / avgL);
+  }
+  return out;
+}
+
+function calcMACD(closes, fast = 12, slow = 26, signalPeriod = 9) {
+  const emaFast = calcEMA(closes, fast);
+  const emaSlow = calcEMA(closes, slow);
+  const macd = closes.map((_, i) =>
+    emaFast[i] != null && emaSlow[i] != null ? emaFast[i] - emaSlow[i] : null);
+  const signal = new Array(closes.length).fill(null);
+  const first = macd.findIndex((v) => v != null);
+  if (first >= 0 && macd.length - first >= signalPeriod) {
+    const sig = calcEMA(macd.slice(first).map((v) => (v == null ? 0 : v)), signalPeriod);
+    for (let i = 0; i < sig.length; i++) if (sig[i] != null) signal[first + i] = sig[i];
+  }
+  const hist = macd.map((v, i) => (v != null && signal[i] != null ? v - signal[i] : null));
+  return { macd, signal, hist };
+}
 
 /* ================= Canvas ================= */
 
@@ -428,8 +492,9 @@ function renderSuggest(items) {
     for (const it of items) {
       const parts = splitSymbol(it.symbol);
       const li = el('li');
-      li.appendChild(el('span', 'sug-sym', parts.display + (parts.source ? ' ' : '')));
-      if (parts.source) li.lastChild.appendChild(el('span', 'tag src-' + parts.source.toLowerCase(), parts.source));
+      const symSpan = el('span', 'sug-sym', parts.display);
+      if (parts.source) symSpan.appendChild(el('span', 'tag src-' + parts.source.toLowerCase(), parts.source));
+      li.appendChild(symSpan);
       li.appendChild(el('span', 'sug-name', it.name || ''));
       if (it.exchange) li.appendChild(el('span', 'sug-exch', it.exchange));
       li.addEventListener('pointerdown', (e) => {
@@ -458,6 +523,7 @@ function openDetail(symbol) {
   $('#detailMeta').textContent = '';
   $('#analyticsBlock').hidden = true;
   state.lastChart = null;
+  state.lastInd = null;
   updateRangeBar();
   loadChart();
 }
@@ -465,6 +531,7 @@ function openDetail(symbol) {
 function closeDetail() {
   state.selected = null;
   state.lastChart = null;
+  state.lastInd = null;
   state.chartGeom = null;
   hover.idx = null;
   $('#detailPanel').hidden = true;
@@ -635,7 +702,7 @@ function renderAnalytics(r) {
   }
 }
 
-/* ---------- Отрисовка графика ---------- */
+/* ---------- Отрисовка графика с индикаторами ---------- */
 
 function upColor(r) {
   const pts = r.points;
@@ -644,10 +711,8 @@ function upColor(r) {
 
 function fmtTick(ts) {
   const d = new Date(ts);
-  if (state.range === '1d' || state.range === '5d') {
-    return d.toLocaleTimeString('ru-RU', state.range === '1d'
-      ? { hour: '2-digit', minute: '2-digit' }
-      : { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+  if (state.range === '1d') {
+    return d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
   }
   if (state.range === '5y') return d.toLocaleDateString('ru-RU', { month: 'short', year: '2-digit' });
   return d.toLocaleDateString('ru-RU', { day: '2-digit', month: 'short' });
@@ -656,52 +721,114 @@ function fmtTick(ts) {
 function fmtFullTick(ts) {
   const d = new Date(ts);
   const date = d.toLocaleDateString('ru-RU', { day: '2-digit', month: 'long' });
-  if (state.range === '1d' || state.range === '5d') {
+  if (state.range === '1d') {
     return `${date}, ${d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}`;
   }
   return date + (state.range === '5y' ? ' ' + d.getFullYear() : '');
 }
 
+function baseChartHeight() {
+  return Math.round(Math.min(Math.max(window.innerHeight * 0.42, 250), 420));
+}
+
+/** Рамка и подпись нижней панели. */
+function paneFrame(ctx, W, pad, top, label) {
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.18)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(pad.l, top);
+  ctx.lineTo(W - pad.r, top);
+  ctx.stroke();
+  ctx.font = '9px system-ui, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = '#7c8aa0';
+  ctx.fillText(label, pad.l + 4, top + 2);
+}
+
+/** Линия по серии (null — разрыв). */
+function seriesLine(ctx, series, pts, X, Y, color, width) {
+  ctx.beginPath();
+  let started = false;
+  for (let i = 0; i < series.length; i++) {
+    const v = series[i];
+    if (v == null) { started = false; continue; }
+    const x = X(pts[i][0]);
+    const y = Y(v);
+    if (!started) { ctx.moveTo(x, y); started = true; } else ctx.lineTo(x, y);
+  }
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+}
+
 function renderChart() {
   const r = state.lastChart;
-  const canvas = $('#detailChart');
   const wrap = $('#chartWrap');
-  const W = Math.max(320, wrap.clientWidth);
-  const H = Math.max(240, wrap.clientHeight);
-  const ctx = setupCanvas(canvas, W, H);
-  ctx.clearRect(0, 0, W, H);
+  const canvas = $('#detailChart');
 
+  /* нет данных */
   if (!r || !r.points || r.points.length < 2) {
+    const H0 = baseChartHeight();
+    wrap.style.height = H0 + 'px';
+    const W = Math.max(320, wrap.clientWidth);
+    const ctx = setupCanvas(canvas, W, H0);
+    ctx.clearRect(0, 0, W, H0);
     ctx.fillStyle = '#64748b';
     ctx.font = '13px system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('Нет данных за выбранный период', W / 2, H / 2);
+    ctx.fillText('Нет данных за выбранный период', W / 2, H0 / 2);
     state.chartGeom = null;
+    state.lastInd = null;
     hideTooltip();
     return;
   }
 
   const pts = r.points;
-  const pad = { l: 62, r: 72, t: 18, b: 30 };
+  const closes = pts.map((p) => p[1]);
+  const vols = pts.map((p) => (p.length > 2 ? p[2] : null));
+  const ind = state.indicators;
+
+  /* индикаторы */
+  const ema20 = ind.ema ? calcEMA(closes, 20) : null;
+  const ema50 = ind.ema ? calcEMA(closes, 50) : null;
+  const rsi = ind.rsi ? calcRSI(closes, 14) : null;
+  const macd = ind.macd ? calcMACD(closes, 12, 26, 9) : null;
+  const showVol = ind.volume && vols.some((v) => v != null && v > 0);
+  state.lastInd = { ema20, ema50, rsi, macd };
+
+  /* раскладка панелей */
+  const pad = { l: 62, r: 72, t: 16, b: 26 };
+  const gap = 10;
+  const base = baseChartHeight();
+  const paneDefs = [];
+  if (showVol) paneDefs.push({ id: 'vol', h: 62 });
+  if (rsi) paneDefs.push({ id: 'rsi', h: 74 });
+  if (macd) paneDefs.push({ id: 'macd', h: 82 });
+  const H = base + paneDefs.reduce((a, p) => a + p.h + gap, 0);
+  wrap.style.height = H + 'px';
+  const W = Math.max(320, wrap.clientWidth);
+  const ctx = setupCanvas(canvas, W, H);
+  ctx.clearRect(0, 0, W, H);
+
   const iw = W - pad.l - pad.r;
-  const ih = H - pad.t - pad.b;
-
-  let min = Infinity, max = -Infinity;
-  for (const p of pts) {
-    if (p[1] < min) min = p[1];
-    if (p[1] > max) max = p[1];
-  }
-  const padY = (max - min) * 0.08 || Math.max(1e-9, Math.abs(max) * 0.001);
-  min -= padY; max += padY;
-
   const t0 = pts[0][0];
   const t1 = pts[pts.length - 1][0];
   const spanT = (t1 - t0) || 1;
   const X = (t) => pad.l + ((t - t0) / spanT) * iw;
-  const Y = (v) => pad.t + (1 - (v - min) / (max - min)) * ih;
 
-  const color = upColor(r);
+  /* ---------- панель цены ---------- */
+  const priceTop = pad.t;
+  const priceH = base - pad.t - pad.b;
+  let min = Infinity, max = -Infinity;
+  for (const c of closes) { if (c < min) min = c; if (c > max) max = c; }
+  if (ema20) for (const v of ema20) if (v != null) { if (v < min) min = v; if (v > max) max = v; }
+  if (ema50) for (const v of ema50) if (v != null) { if (v < min) min = v; if (v > max) max = v; }
+  const padY = (max - min) * 0.08 || Math.abs(max) * 0.001 || 1;
+  min -= padY; max += padY;
+  const Yp = (v) => priceTop + (1 - (v - min) / (max - min)) * priceH;
 
   /* сетка + подписи Y */
   ctx.font = '10px system-ui, sans-serif';
@@ -709,7 +836,7 @@ function renderChart() {
   ctx.textBaseline = 'middle';
   for (let i = 0; i <= 4; i++) {
     const v = min + ((max - min) * i) / 4;
-    const y = Y(v);
+    const y = Yp(v);
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -720,41 +847,48 @@ function renderChart() {
     ctx.fillText(numShort(v), pad.l - 8, y);
   }
 
-  /* подписи X */
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'top';
-  for (let i = 0; i <= 4; i++) {
-    const idx = Math.round((pts.length - 1) * (i / 4));
-    const x = Math.min(Math.max(X(pts[idx][0]), pad.l + 24), W - pad.r - 24);
-    ctx.fillStyle = '#7c8aa0';
-    ctx.fillText(fmtTick(pts[idx][0]), x, H - pad.b + 9);
-  }
+  const color = upColor(r);
 
-  /* заливка под линией */
-  const grad = ctx.createLinearGradient(0, pad.t, 0, H - pad.b);
+  /* заливка под линией цены */
+  const grad = ctx.createLinearGradient(0, priceTop, 0, priceTop + priceH);
   grad.addColorStop(0, hexA(color, 0.28));
   grad.addColorStop(1, hexA(color, 0));
   ctx.beginPath();
-  ctx.moveTo(X(pts[0][0]), Y(pts[0][1]));
-  for (let i = 1; i < pts.length; i++) ctx.lineTo(X(pts[i][0]), Y(pts[i][1]));
-  ctx.lineTo(X(t1), H - pad.b);
-  ctx.lineTo(X(t0), H - pad.b);
+  ctx.moveTo(X(t0), Yp(closes[0]));
+  for (let i = 1; i < pts.length; i++) ctx.lineTo(X(pts[i][0]), Yp(closes[i]));
+  ctx.lineTo(X(t1), priceTop + priceH);
+  ctx.lineTo(X(t0), priceTop + priceH);
   ctx.closePath();
   ctx.fillStyle = grad;
   ctx.fill();
 
-  /* линия */
+  /* линия цены */
   ctx.beginPath();
-  ctx.moveTo(X(pts[0][0]), Y(pts[0][1]));
-  for (let i = 1; i < pts.length; i++) ctx.lineTo(X(pts[i][0]), Y(pts[i][1]));
+  ctx.moveTo(X(t0), Yp(closes[0]));
+  for (let i = 1; i < pts.length; i++) ctx.lineTo(X(pts[i][0]), Yp(closes[i]));
   ctx.strokeStyle = color;
   ctx.lineWidth = 2;
   ctx.lineJoin = 'round';
   ctx.stroke();
 
-  /* пунктир уровня последней цены + тег справа */
-  const lastV = pts[pts.length - 1][1];
-  const lastY = Y(lastV);
+  /* EMA поверх цены + легенда */
+  if (ema20) {
+    seriesLine(ctx, ema20, pts, X, Yp, '#f59e0b', 1.5);
+    if (ema50) seriesLine(ctx, ema50, pts, X, Yp, '#a78bfa', 1.5);
+    ctx.font = '10px system-ui, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillStyle = '#f59e0b';
+    ctx.fillText('EMA 20', pad.l + 6, priceTop + 4);
+    if (ema50) {
+      ctx.fillStyle = '#a78bfa';
+      ctx.fillText('EMA 50', pad.l + 60, priceTop + 4);
+    }
+  }
+
+  /* последняя цена: пунктир + тег справа */
+  const lastV = closes[closes.length - 1];
+  const lastY = Yp(lastV);
   ctx.setLineDash([4, 4]);
   ctx.strokeStyle = hexA(color, 0.5);
   ctx.lineWidth = 1;
@@ -780,15 +914,115 @@ function renderChart() {
   ctx.textBaseline = 'middle';
   ctx.fillText(label, W - pad.r + 5 + tagW / 2, lastY);
 
-  state.chartGeom = { pts, X, Y, pad, W, H };
+  /* ---------- нижние панели ---------- */
+  let paneY = priceTop + priceH + gap;
+  const barW = Math.max(1, Math.min(10, (iw / pts.length) * 0.7));
+
+  /* объёмы */
+  if (showVol) {
+    const h = paneDefs.find((p) => p.id === 'vol').h;
+    paneFrame(ctx, W, pad, paneY, 'ОБЪЁМ');
+    let maxV = 0;
+    for (const v of vols) if (v != null && v > maxV) maxV = v;
+    const Yv = (v) => paneY + h - 4 - (v / maxV) * (h - 18);
+    for (let i = 0; i < pts.length; i++) {
+      const v = vols[i];
+      if (v == null || v <= 0) continue;
+      const up = i === 0 ? true : closes[i] >= closes[i - 1];
+      ctx.fillStyle = up ? 'rgba(34, 197, 94, 0.55)' : 'rgba(239, 68, 68, 0.55)';
+      const bx = X(pts[i][0]) - barW / 2;
+      const by = Yv(v);
+      ctx.fillRect(bx, by, barW, paneY + h - 4 - by);
+    }
+    ctx.font = '9px system-ui, sans-serif';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'top';
+    ctx.fillStyle = '#7c8aa0';
+    ctx.fillText(numShort(maxV), pad.l - 8, paneY + 10);
+    paneY += h + gap;
+  }
+
+  /* RSI */
+  if (rsi) {
+    const h = paneDefs.find((p) => p.id === 'rsi').h;
+    paneFrame(ctx, W, pad, paneY, 'RSI 14');
+    const Yr = (v) => paneY + 13 + (1 - v / 100) * (h - 26);
+    for (const lvl of [70, 30]) {
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = 'rgba(245, 158, 11, 0.5)';
+      ctx.lineWidth = 1;
+      const y = Yr(lvl);
+      ctx.beginPath();
+      ctx.moveTo(pad.l, y);
+      ctx.lineTo(W - pad.r, y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.font = '9px system-ui, sans-serif';
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#7c8aa0';
+      ctx.fillText(String(lvl), pad.l - 8, y);
+    }
+    seriesLine(ctx, rsi, pts, X, Yr, '#a78bfa', 1.5);
+    paneY += h + gap;
+  }
+
+  /* MACD */
+  if (macd) {
+    const h = paneDefs.find((p) => p.id === 'macd').h;
+    paneFrame(ctx, W, pad, paneY, 'MACD 12 · 26 · 9');
+    let mMin = 0, mMax = 0;
+    for (const arr of [macd.macd, macd.signal, macd.hist]) {
+      for (const v of arr) {
+        if (v == null) continue;
+        if (v < mMin) mMin = v;
+        if (v > mMax) mMax = v;
+      }
+    }
+    const mPad = (mMax - mMin) * 0.1 || Math.abs(mMax) * 0.05 || 1;
+    mMax += mPad; mMin -= mPad;
+    const Ym = (v) => paneY + 13 + (1 - (v - mMin) / (mMax - mMin)) * (h - 26);
+    const zeroY = Ym(0);
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(pad.l, zeroY);
+    ctx.lineTo(W - pad.r, zeroY);
+    ctx.stroke();
+    for (let i = 0; i < macd.hist.length; i++) {
+      const v = macd.hist[i];
+      if (v == null) continue;
+      ctx.fillStyle = v >= 0 ? 'rgba(34, 197, 94, 0.45)' : 'rgba(239, 68, 68, 0.45)';
+      const bx = X(pts[i][0]) - barW / 2;
+      const y = Math.min(Ym(v), zeroY);
+      ctx.fillRect(bx, y, barW, Math.max(1, Math.abs(Ym(v) - zeroY)));
+    }
+    seriesLine(ctx, macd.macd, pts, X, Ym, '#60a5fa', 1.5);
+    seriesLine(ctx, macd.signal, pts, X, Ym, '#f59e0b', 1.2);
+    paneY += h + gap;
+  }
+
+  /* подписи X */
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  ctx.font = '10px system-ui, sans-serif';
+  for (let i = 0; i <= 4; i++) {
+    const idx = Math.round((pts.length - 1) * (i / 4));
+    const x = Math.min(Math.max(X(pts[idx][0]), pad.l + 24), W - pad.r - 24);
+    ctx.fillStyle = '#7c8aa0';
+    ctx.fillText(fmtTick(pts[idx][0]), x, H - pad.b + 7);
+  }
+
+  state.chartGeom = { pts, X, Yp, pad, W, H, priceTop, priceH, barW };
 
   /* ховер */
   if (hover.idx != null && hover.idx < pts.length) {
     const p = pts[hover.idx];
     const x = X(p[0]);
-    const y = Y(p[1]);
+    const y = Yp(p[1]);
     ctx.setLineDash([3, 3]);
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.4)';
+    ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(x, pad.t);
     ctx.lineTo(x, H - pad.b);
@@ -811,7 +1045,23 @@ function showTooltip(p, x, y) {
   const tip = $('#chartTooltip');
   const r = state.lastChart;
   const cur = r.currency !== undefined ? r.currency : null;
-  tip.innerHTML = `<b>${escapeHtml(priceFmt(p[1], cur))}</b><span class="tip-time">${escapeHtml(fmtFullTick(p[0]))}</span>`;
+  let html = `<b>${escapeHtml(priceFmt(p[1], cur))}</b><span class="tip-time">${escapeHtml(fmtFullTick(p[0]))}</span>`;
+  const i = hover.idx;
+  if (i != null) {
+    if (state.indicators.volume && p.length > 2 && p[2] != null && p[2] > 0) {
+      html += `<span class="tip-row">Объём: ${volumeFmt(p[2])}</span>`;
+    }
+    const li = state.lastInd;
+    if (li) {
+      if (li.rsi && li.rsi[i] != null) {
+        html += `<span class="tip-row">RSI: ${li.rsi[i].toLocaleString('ru-RU', { maximumFractionDigits: 1, minimumFractionDigits: 1 })}</span>`;
+      }
+      if (li.macd && li.macd.macd[i] != null && li.macd.signal[i] != null) {
+        html += `<span class="tip-row">MACD: ${numFull(li.macd.macd[i])} · сиг. ${numFull(li.macd.signal[i])}</span>`;
+      }
+    }
+  }
+  tip.innerHTML = html;
   tip.hidden = false;
   const wrap = $('#chartWrap');
   const tw = tip.offsetWidth;
@@ -857,6 +1107,7 @@ function buildRangeBar() {
   for (const r of RANGES) {
     const b = el('button', 'range-btn', r.label);
     b.dataset.range = r.key;
+    if (r.key === '1w') b.title = 'Недельные свечи за 2 года';
     b.addEventListener('click', () => {
       if (state.range === r.key) return;
       state.range = r.key;
@@ -871,6 +1122,29 @@ function buildRangeBar() {
 
 function updateRangeBar() {
   $$('.range-btn').forEach((b) => b.classList.toggle('active', b.dataset.range === state.range));
+}
+
+function buildIndicatorBar() {
+  const bar = $('#indBar');
+  bar.textContent = '';
+  bar.appendChild(el('span', 'ind-label', 'индикаторы:'));
+  for (const def of INDICATOR_DEFS) {
+    const b = el('button', 'ind-btn', def.label);
+    b.title = def.title;
+    b.dataset.ind = def.key;
+    b.addEventListener('click', () => {
+      state.indicators[def.key] = !state.indicators[def.key];
+      saveLS(LS_INDICATORS, state.indicators);
+      updateIndicatorBar();
+      if (state.lastChart) renderChart();
+    });
+    bar.appendChild(b);
+  }
+  updateIndicatorBar();
+}
+
+function updateIndicatorBar() {
+  $$('.ind-btn').forEach((b) => b.classList.toggle('active', !!state.indicators[b.dataset.ind]));
 }
 
 function buildChips() {
@@ -955,8 +1229,16 @@ function init() {
   if (!INTERVALS.some((i) => i.v === iv)) iv = 15;
   state.intervalSec = iv;
 
+  const savedInd = loadLS(LS_INDICATORS, null);
+  if (savedInd && typeof savedInd === 'object') {
+    for (const k of Object.keys(state.indicators)) {
+      if (typeof savedInd[k] === 'boolean') state.indicators[k] = savedInd[k];
+    }
+  }
+
   buildIntervalSelect();
   buildRangeBar();
+  buildIndicatorBar();
   buildChips();
   bindEvents();
   renderWatchlist();

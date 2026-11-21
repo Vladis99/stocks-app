@@ -352,6 +352,41 @@ button.rm:hover { color: var(--red); background: rgba(239, 68, 68, 0.12); }
   border-color: rgba(79, 140, 255, 0.5);
 }
 
+/* ---------- Переключатели индикаторов ---------- */
+
+.ind-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 0 20px 12px;
+}
+
+.ind-label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  margin-right: 2px;
+}
+
+.ind-btn {
+  padding: 4px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: none;
+  color: var(--muted);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.ind-btn:hover { color: var(--text); border-color: #2c3d5e; }
+.ind-btn.active {
+  background: rgba(45, 212, 191, 0.14);
+  color: #2dd4bf;
+  border-color: rgba(45, 212, 191, 0.5);
+}
+
 .chart-wrap {
   position: relative;
   height: clamp(260px, 45vh, 420px);
@@ -391,6 +426,7 @@ button.rm:hover { color: var(--red); background: rgba(239, 68, 68, 0.12); }
 }
 .chart-tip b { font-size: 13px; }
 .chart-tip .tip-time { color: var(--muted); }
+.chart-tip .tip-row { color: #9fb0c5; font-size: 11px; font-variant-numeric: tabular-nums; }
 
 .meta-row {
   display: grid;
