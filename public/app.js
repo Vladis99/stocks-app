@@ -112,8 +112,8 @@ function sourceLabel(q) {
 
 /* ================= Состояние ================= */
 
-const DEFAULT_SYMBOLS = ['AAPL', 'NVDA', 'MOEX:IMOEX', 'MOEX:SBER', 'MOEX:GAZP', 'SPB:AAPL', 'BABA', '0700.HK', 'BTC-USD', 'BZ=F', 'MX1!'];
-const POPULAR = ['AAPL', 'NVDA', 'MOEX:IMOEX', 'MOEX:SBER', 'MOEX:GAZP', 'SPB:TSLA', 'BABA', '0700.HK', '000001.SS', 'MX1!', 'BTC-USD', 'ETH-USD', 'BZ=F', 'GC=F'];
+const DEFAULT_SYMBOLS = ['AAPL', 'NVDA', 'MOEX:IMOEX', 'MOEX:SBER', 'MOEX:GAZP', 'SPB:AAPL', 'BABA', '0700.HK', 'BTC-USD', 'BZ=F', 'MX1!', 'USD000UTSTOM', 'CNYRUB_TOM'];
+const POPULAR = ['AAPL', 'NVDA', 'MOEX:IMOEX', 'MOEX:SBER', 'MOEX:GAZP', 'SPB:TSLA', 'BABA', '0700.HK', '000001.SS', 'MX1!', 'USD000UTSTOM', 'CNYRUB_TOM', 'EURUSD=X', 'USDCNY=X', 'BTC-USD', 'ETH-USD', 'BZ=F', 'GC=F'];
 const LS_SYMBOLS = 'stocks-app.watchlist.v1';
 const LS_INTERVAL = 'stocks-app.interval.v1';
 const LS_INDICATORS = 'stocks-app.indicators.v1';
@@ -127,6 +127,7 @@ const LS_ALERTS = 'stocks-app.alerts.v1';
 const GROUP_DEFS = [
   { key: 'commodity', label: 'Товарка' },
   { key: 'crypto', label: 'Крипта' },
+  { key: 'forex', label: 'Валюты' },
   { key: 'russia', label: 'Рынок РФ' },
   { key: 'index', label: 'Индексы' },
   { key: 'america', label: 'Америка' },
@@ -346,6 +347,8 @@ function guessCategory(symbol) {
   const s = String(symbol).toUpperCase();
   if (/[A-Z0-9]{2,8}-USD$/.test(s)) return 'crypto';
   if (s.endsWith('=F')) return 'commodity';
+  if (s.endsWith('=X')) return 'forex'; /* валютные пары Yahoo: EURUSD=X, USDCNY=X */
+  if (/^[A-Z]{3}RUB(_TOM|_TOD)?$/.test(s)) return 'forex'; /* валютный рынок МосБиржи */
   if (s.startsWith('^')) return 'index';
   if (/^MX\d!$/.test(s)) return 'index'; /* непрерывные фьючерсы MIX */
   if (/\.(SS|SZ|HK)$/.test(s)) return 'china';

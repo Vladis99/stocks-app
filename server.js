@@ -253,7 +253,7 @@ function yfCategory(instrumentType) {
   if (t.includes('CRYPTO')) return 'crypto';
   if (t === 'INDEX') return 'index';
   if (t === 'FUTURE') return 'commodity';
-  if (t === 'CURRENCY') return 'other';
+  if (t === 'CURRENCY') return 'forex';
   return 'america';
 }
 
@@ -336,6 +336,7 @@ const MOEX_BOARDS = [
   { kind: 'shares', board: 'TQBR', market: 'shares' },
   { kind: 'shares', board: 'TQTF', market: 'shares' },
   { kind: 'index', board: 'SNDX', market: 'index' },
+  { kind: 'currency', board: 'CETS', market: 'selt', engine: 'currency' },
 ];
 
 function issUrl(p) { return new URL('https://iss.moex.com' + p); }
@@ -354,7 +355,9 @@ function zipIss(block) {
 async function moexBoardList(b) {
   const cached = moexListCache.get(b.board);
   if (cached && Date.now() - cached.at < MOEX_LIST_TTL) return cached.bySecid;
-  const url = issUrl(`/iss/engines/stock/markets/${b.kind}/boards/${b.board}/securities.json?iss.meta=off&iss.only=securities,marketdata`);
+  const engine = b.engine || 'stock';
+  const market = b.market || b.kind;
+  const url = issUrl(`/iss/engines/${engine}/markets/${market}/boards/${b.board}/securities.json?iss.meta=off&iss.only=securities,marketdata`);
   const json = await getJSON(url);
   const secs = zipIss(json.securities);
   const mdBy = new Map(zipIss(json.marketdata).map((m) => [m.SECID, m]));
@@ -454,15 +457,19 @@ function moexCandleWindows(days, interval) {
   return out;
 }
 
-/** Свечи МосБиржи: точки [ts, close, volume, open, high, low]. */
-async function moexCandles(ticker, range) {
+/** Свечи МосБиржи: точки [ts, close, volume, open, high, low].
+ *  eng — {engine, market} борда тикера (акции/индексы/валюта CETS). */
+async function moexCandles(ticker, range, eng) {
   const cfg = MOEX_RANGE[range] || MOEX_RANGE['1mo'];
+  const engine = (eng && eng.engine) || 'stock';
+  const market = (eng && eng.market) || 'shares';
+  const primary = `/iss/engines/${engine}/markets/${market}/securities/${encodeURIComponent(ticker)}/candles.json`;
 
   /* --- внутридневной «1Д»: один торговый день --- */
   if (cfg.days == null) {
     const cand = moexDayCandidates();
     for (const from of cand) {
-      const url = issUrl(`/iss/engines/stock/markets/shares/securities/${encodeURIComponent(ticker)}/candles.json?iss.meta=off&interval=${cfg.interval}&from=${fmtYmd(from)}`);
+      const url = issUrl(`${primary}?iss.meta=off&interval=${cfg.interval}&from=${fmtYmd(from)}`);
       const json = await getJSON(url);
       const rows = zipIss(json.candles);
       if (rows.length) return rows.map(MOEX_CANDLE_MAP);
@@ -479,7 +486,7 @@ async function moexCandles(ticker, range) {
   /* --- диапазонные: окнами, т.к. ISS отдаёт не больше 500 свечей за запрос --- */
   const windows = moexCandleWindows(cfg.days, cfg.interval);
   const paths = [
-    `/iss/engines/stock/markets/shares/securities/${encodeURIComponent(ticker)}/candles.json`,
+    primary,
     `/iss/engines/stock/markets/index/boards/SNDX/securities/${encodeURIComponent(ticker)}/candles.json`,
   ];
   for (const base of paths) {
@@ -500,17 +507,20 @@ async function moexCandles(ticker, range) {
 }
 
 /** Свечи текущей сессии (сырые, 10-минутки) — кэш 60 с. */
-async function moexSpark(ticker) {
+async function moexSpark(ticker, eng) {
   const cached = moexSparkCache.get(ticker);
   if (cached && Date.now() - cached.at < MOEX_SPARK_TTL) return cached.points;
-  let points = downsample(await moexCandles(ticker, '1d'), 60);
+  let points = downsample(await moexCandles(ticker, '1d', eng), 60);
   /* сессия только началась (мало свечей) — показываем последний полный день */
   if (points.length < 5) {
     const today = new Date();
     today.setHours(0, 0, 0, 0);
     const from = lastTradingDay();
     if (fmtYmd(from) !== fmtYmd(today)) {
-      const url = issUrl(`/iss/engines/stock/markets/shares/securities/${encodeURIComponent(ticker)}/candles.json?iss.meta=off&interval=10&from=${fmtYmd(from)}`);
+      const engine = (eng && eng.engine) || 'stock';
+      const market = (eng && eng.market) || 'shares';
+      const base = `/iss/engines/${engine}/markets/${market}/securities/${encodeURIComponent(ticker)}/candles.json`;
+      const url = issUrl(`${base}?iss.meta=off&interval=10&from=${fmtYmd(from)}`);
       const json = await getJSON(url).catch(() => null);
       const rows = json ? zipIss(json.candles) : [];
       if (rows.length > points.length) {
@@ -528,6 +538,8 @@ async function moexQuote(ticker) {
   if (!item) throw notFoundErr('Тикер не найден на МосБирже');
   const { s, md, board } = item;
   const isIndex = board.kind === 'index';
+  const isCurrency = board.kind === 'currency';
+  const eng = { engine: board.engine || 'stock', market: board.market || board.kind };
 
   let price, previousClose, change, changePercent, dayHigh, dayLow, volume;
   if (isIndex) {
@@ -551,16 +563,16 @@ async function moexQuote(ticker) {
   }
   if (price == null) throw notFoundErr('МосБиржа не вернула цену');
 
-  const dayRaw = await moexSpark(ticker).catch(() => []);
+  const dayRaw = await moexSpark(ticker, eng).catch(() => []);
   return {
     source: 'MOEX',
     notFound: false,
     symbol: 'MOEX:' + ticker,
-    category: isIndex ? 'index' : 'russia',
+    category: isIndex ? 'index' : (isCurrency ? 'forex' : 'russia'),
     name: s.SHORTNAME || s.SECNAME || ticker,
     fullName: s.SECNAME || s.SHORTNAME || ticker,
-    exchange: 'МосБиржа',
-    currency: isIndex ? null : 'RUB',
+    exchange: isCurrency ? 'МосБиржа · Валютный рынок' : 'МосБиржа',
+    currency: isIndex ? null : (isCurrency ? (s.CURRENCYID || 'RUB') : 'RUB'),
     price,
     previousClose,
     change,
@@ -575,8 +587,20 @@ async function moexQuote(ticker) {
   };
 }
 
+/** Движок/рынок ISS для тикера (акции, индексы, валюта CETS). */
+async function moexEngineOf(ticker) {
+  try {
+    const item = await moexFind(ticker);
+    if (item) {
+      return { engine: item.board.engine || 'stock', market: item.board.market || item.board.kind };
+    }
+  } catch { /* дефолт ниже */ }
+  return { engine: 'stock', market: 'shares' };
+}
+
 async function moexHistory(ticker, range) {
-  const points = await moexCandles(ticker, range);
+  const eng = await moexEngineOf(ticker);
+  const points = await moexCandles(ticker, range, eng);
   let meta = {};
   try { meta = await moexQuote(ticker); }
   catch (err) { if (err.code === 'NOT_FOUND') throw err; }
@@ -643,7 +667,7 @@ async function moexSearch(q) {
   return out;
 }
 
-const MOEX_SEARCH_TYPES = new Set(['common_share', 'preferred_share', 'depositary_receipt', 'stock_index']);
+const MOEX_SEARCH_TYPES = new Set(['common_share', 'preferred_share', 'depositary_receipt', 'stock_index', 'currency']);
 
 /* ================================================================
  *  MX1! — непрерывный фьючерс на Индекс МосБиржи (MIX)
