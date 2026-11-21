@@ -1194,6 +1194,45 @@ function seriesLine(ctx, series, pts, X, Y, color, width) {
   ctx.stroke();
 }
 
+/**
+ * Заливка выходов RSI за уровень: где линия выше level (или ниже, если below)
+ * — заметная цветная заливка между линией и уровнем. Пересечения уровня
+ * внутри сегмента интерполируются, чтобы заливка была точной по краям.
+ */
+function rsiExcursionFill(ctx, series, pts, X, Y, level, color, below) {
+  const yLevel = Y(level);
+  for (let i = 1; i < series.length; i++) {
+    const a = series[i - 1];
+    const b = series[i];
+    if (a == null || b == null) continue;
+    const overA = below ? a < level : a > level;
+    const overB = below ? b < level : b > level;
+    if (!overA && !overB) continue;
+    const xa = X(pts[i - 1][0]);
+    const xb = X(pts[i][0]);
+    let x1 = xa, y1 = Y(a);
+    let x2 = xb, y2 = Y(b);
+    if (!overA) {
+      const k = (level - a) / (b - a);
+      x1 = xa + (xb - xa) * k;
+      y1 = yLevel;
+    }
+    if (!overB) {
+      const k = (level - a) / (b - a);
+      x2 = xa + (xb - xa) * k;
+      y2 = yLevel;
+    }
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.lineTo(x2, yLevel);
+    ctx.lineTo(x1, yLevel);
+    ctx.closePath();
+    ctx.fill();
+  }
+}
+
 /* ---------- Рисование: линии и уровни (сохраняются по тикеру) ---------- */
 
 function drawingsFor(symbol) {
@@ -1575,12 +1614,24 @@ function renderChart() {
   if (rsi) {
     const h = paneDefs.find((p) => p.id === 'rsi').h;
     paneFrame(ctx, W, pad, paneY, 'RSI 14');
-    const Yr = (v) => paneY + 13 + (1 - v / 100) * (h - 26);
-    for (const lvl of [70, 30]) {
-      ctx.setLineDash([4, 4]);
-      ctx.strokeStyle = 'rgba(245, 158, 11, 0.5)';
-      ctx.lineWidth = 1;
+    const top = paneY + 13;
+    const bottom = paneY + h - 13;
+    const Yr = (v) => top + (1 - v / 100) * (bottom - top);
+    const y70 = Yr(70);
+    const y30 = Yr(30);
+
+    /* фоновые зоны экстремумов */
+    ctx.fillStyle = 'rgba(239, 68, 68, 0.07)';
+    ctx.fillRect(pad.l, top, iw, y70 - top);
+    ctx.fillStyle = 'rgba(34, 197, 94, 0.07)';
+    ctx.fillRect(pad.l, y30, iw, bottom - y30);
+
+    /* уровни 70/30 — цветные, с подписями */
+    for (const [lvl, col] of [[70, 'rgba(239, 68, 68, 0.6)'], [30, 'rgba(34, 197, 94, 0.6)']]) {
       const y = Yr(lvl);
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(pad.l, y);
       ctx.lineTo(W - pad.r, y);
@@ -1589,10 +1640,16 @@ function renderChart() {
       ctx.font = '9px system-ui, sans-serif';
       ctx.textAlign = 'right';
       ctx.textBaseline = 'middle';
-      ctx.fillStyle = '#7c8aa0';
+      ctx.fillStyle = col;
       ctx.fillText(String(lvl), pad.l - 8, y);
     }
-    seriesLine(ctx, rsi, pts, X, Yr, '#a78bfa', 1.5);
+
+    /* яркая заливка выходов за уровни: перекупленность / перепроданность */
+    rsiExcursionFill(ctx, rsi, pts, X, Yr, 70, 'rgba(239, 68, 68, 0.35)', false);
+    rsiExcursionFill(ctx, rsi, pts, X, Yr, 30, 'rgba(34, 197, 94, 0.35)', true);
+
+    /* линия RSI */
+    seriesLine(ctx, rsi, pts, X, Yr, '#c084fc', 2);
     paneY += h + gap;
   }
 
