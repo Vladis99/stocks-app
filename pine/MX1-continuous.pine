@@ -1,0 +1,116 @@
+//@version=5
+// ─────────────────────────────────────────────────────────────────────────────
+//  MX1! — непрерывный график фьючерсов на Индекс МосБиржи (Pine v5)
+//
+//  Склеивает квартальные контракты
+//      RUS:MXH2026 (март)  → RUS:MXM2026 (июнь)
+//    → RUS:MXU2026 (сентябрь) → RUS:MXZ2026 (декабрь)
+//  в единый ряд свечей (plotcandle).
+//
+//  Ролл на следующий контракт — за N дней (по умолчанию 2) до третьей пятницы
+//  месяца экспирации (март / июнь / сентябрь / декабрь). Для 2026 года это:
+//      H → M: среда 18.03.2026   (третья пятница марта — 20.03)
+//      M → U: среда 17.06.2026   (третья пятница июня  — 19.06)
+//      U → Z: среда 16.09.2026   (третья пятница сентября — 18.09)
+//
+//  Разрыв на ролле (контанго/бэквордация) устраняется backward adjustment
+//  («панама»): на баре ролла замеряется разница закрытий нового и старого
+//  контрактов, после чего весь новый сегмент сдвигается к цене старого.
+//  Серия непрерывна, история не меняется задним числом (без репейнта);
+//  уровень серии привязан к первому контракту, поэтому рядом рисуется
+//  оранжевая линия РЕАЛЬНОЙ цены фронт-контракта.
+//
+//  Использование:
+//    1. Откройте график RUS:MX1! (таймфрейм любой).
+//    2. Добавьте этот индикатор — он запросит 4 контракта и нарисует
+//       склеенные свечи поверх (родные свечи MX1! можно скрыть).
+//    3. Треугольники «ролл» — бары перехода; таблица справа сверху
+//       показывает активный фронт и накопленную корректировку.
+//
+//  Для контрактов следующего года поменяйте символы во «Входных»
+//  и год экспирации.
+// ─────────────────────────────────────────────────────────────────────────────
+indicator("MX1! склейка MXH/MXM/MXU/MXZ (back-adj)", shorttitle="MX1! glued", overlay=true)
+
+// ── Контракты ────────────────────────────────────────────────────────────────
+S1 = input.symbol("RUS:MXH2026", "Контракт 1 — март (H)")
+S2 = input.symbol("RUS:MXM2026", "Контракт 2 — июнь (M)")
+S3 = input.symbol("RUS:MXU2026", "Контракт 3 — сентябрь (U)")
+S4 = input.symbol("RUS:MXZ2026", "Контракт 4 — декабрь (Z)")
+
+// ── Настройки ────────────────────────────────────────────────────────────────
+expYear   = input.int(2026, "Год экспираций", minval=2020, maxval=2100)
+rollShift = input.int(2, "За сколько дней до третьей пятницы ролл", minval=0, maxval=7,
+     tooltip="Ролл на следующий контракт происходит за N дней до третьей пятницы месяца экспирации")
+showRaw   = input.bool(true, "Линия реальной цены фронта (без корректировки)")
+upCol     = input.color(#26a69a, "Свеча роста")
+dnCol     = input.color(#ef5350, "Свеча падения")
+
+// ── Третья пятница месяца и дата ролла (время МСК) ───────────────────────────
+f_thirdFriday(int yr, int mo) =>
+    // третья пятница = первая пятница, начиная с 15-го числа
+    int res = na
+    for d = 15 to 21
+        int ts = timestamp("GMT+3", yr, mo, d, 0, 0)
+        if dayofweek(ts) == dayofweek.friday
+            res := ts
+            break
+    res
+
+f_rollTs(int yr, int mo) =>
+    int DAY = 86400000
+    int ts = f_thirdFriday(yr, mo) - rollShift * DAY
+    // если сдвиг попал на выходные — откатываемся к пятнице
+    int dow = dayofweek(ts)
+    dow == dayofweek.saturday ? ts - DAY : dow == dayofweek.sunday ? ts - 2 * DAY : ts
+
+int roll1 = f_rollTs(expYear, 3)   // H → M
+int roll2 = f_rollTs(expYear, 6)   // M → U
+int roll3 = f_rollTs(expYear, 9)   // U → Z
+
+// ── OHLC контрактов ──────────────────────────────────────────────────────────
+[o1, h1, l1, c1] = request.security(S1, timeframe.period, [open, high, low, close], barmerge.gaps_off)
+[o2, h2, l2, c2] = request.security(S2, timeframe.period, [open, high, low, close], barmerge.gaps_off)
+[o3, h3, l3, c3] = request.security(S3, timeframe.period, [open, high, low, close], barmerge.gaps_off)
+[o4, h4, l4, c4] = request.security(S4, timeframe.period, [open, high, low, close], barmerge.gaps_off)
+
+// ── Активный контракт по календарю роллов ─────────────────────────────────────
+int seg = time < roll1 ? 1 : time < roll2 ? 2 : time < roll3 ? 3 : 4
+
+float o = seg == 1 ? o1 : seg == 2 ? o2 : seg == 3 ? o3 : o4
+float h = seg == 1 ? h1 : seg == 2 ? h2 : seg == 3 ? h3 : h4
+float l = seg == 1 ? l1 : seg == 2 ? l2 : seg == 3 ? l3 : l4
+float c = seg == 1 ? c1 : seg == 2 ? c2 : seg == 3 ? c3 : c4
+
+// ── Backward adjustment: разрыв компенсируется на баре ролла ────────────────
+// На баре ролла замеряем close нового минус close старого и накапливаем сдвиг:
+// новый сегмент подтягивается к цене старого, серия идёт без скачка.
+var float cum = 0.0
+if bar_index > 0 and seg != seg[1]
+    float cOld = seg[1] == 1 ? c1 : seg[1] == 2 ? c2 : seg[1] == 3 ? c3 : c4
+    cum := cum + (c - cOld)
+
+float kO = o - cum
+float kH = h - cum
+float kL = l - cum
+float kC = c - cum
+
+// ── Отображение ──────────────────────────────────────────────────────────────
+plotcandle(kO, kH, kL, kC, title="MX1! непрерывный (back-adj)",
+     color=kC >= kO ? upCol : dnCol,
+     wickcolor=kC >= kO ? upCol : dnCol,
+     bordercolor=kC >= kO ? upCol : dnCol)
+
+plot(showRaw ? c : na, "Реальная цена фронта", color=color.new(color.orange, 20), linewidth=2)
+
+bool isRoll = bar_index > 0 and seg != seg[1]
+plotshape(isRoll, title="Ролл контракта", style=shape.triangleup, location=location.top,
+     color=color.new(color.orange, 0), size=size.tiny, text="ролл")
+
+// ── Инфо: активный фронт и накопленная корректировка ─────────────────────────
+var table infoT = table.new(position.top_right, 1, 1)
+if barstate.islast
+    string active = seg == 1 ? S1 : seg == 2 ? S2 : seg == 3 ? S3 : S4
+    table.cell(infoT, 0, 0,
+         "фронт: " + str.replace(active, "RUS:", "") + "  ·  скорр: " + str.tostring(cum, format.mintick),
+         text_color=color.white, bgcolor=color.new(#2962ff, 30), text_size=size.small)
