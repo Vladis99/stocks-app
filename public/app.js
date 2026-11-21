@@ -1566,6 +1566,33 @@ function renderChart() {
     }
   }
 
+  /* алерты по цене этого тикера: штриховой уровень с колокольчиком;
+     сработавший — приглушённый, активный — янтарный */
+  for (const a of state.alerts) {
+    if (a.symbol !== state.selected) continue;
+    const y = Yp(a.level);
+    if (y < priceTop || y > priceTop + priceH) continue;
+    const active = a.state === 'active';
+    ctx.setLineDash(active ? [6, 5] : [2, 6]);
+    ctx.strokeStyle = active ? 'rgba(245, 158, 11, 0.8)' : 'rgba(245, 158, 11, 0.3)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(pad.l, y);
+    ctx.lineTo(W - pad.r, y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    const alLabel = (active ? '🔔 ' : '✓ ') + numShort(a.level);
+    ctx.font = 'bold 10px system-ui, sans-serif';
+    const alw = Math.min(ctx.measureText(alLabel).width + 10, pad.r - 8);
+    roundRect(ctx, W - pad.r - alw - 3, y - 8, alw, 16, 4);
+    ctx.fillStyle = active ? 'rgba(245, 158, 11, 0.92)' : 'rgba(148, 163, 184, 0.55)';
+    ctx.fill();
+    ctx.fillStyle = '#0b0f17';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(alLabel, W - pad.r - 3 - alw / 2, y);
+  }
+
   /* предпросмотр рисования */
   if (state.drawTool === 'level' && state.drawCursor) {
     const y = Yp(state.drawCursor.p);
@@ -1918,14 +1945,32 @@ function checkAlerts() {
     if (a.state !== 'active') continue;
     const q = state.quotes.get(a.symbol);
     if (!q || q.price == null) continue;
-    const hit = a.dir === 'above' ? q.price >= a.level : q.price <= a.level;
+    let hit = false;
+    let how = '';
+    if (a.dir === 'above') {
+      hit = q.price >= a.level;
+      how = 'поднялся выше';
+    } else if (a.dir === 'below') {
+      hit = q.price <= a.level;
+      how = 'опустился ниже';
+    } else if (a.dir === 'cross') {
+      /* пересечение: сработает при переходе цены на другую сторону уровня.
+         Сторона фиксируется по первому наблюдению (или после перевзведения). */
+      const side = q.price > a.level ? 'above' : 'below';
+      if (!a.startSide) {
+        a.startSide = side;
+        continue;
+      }
+      hit = side !== a.startSide;
+      how = q.price >= a.level ? 'пересёк снизу вверх' : 'пересёк сверху вниз';
+    }
     if (!hit) continue;
     a.state = 'fired';
     a.firedAt = Date.now();
     a.priceAtFire = q.price;
     firedAny = true;
     state.alertsUnread += 1;
-    toast(`🔔 ${splitSymbol(a.symbol).display} ${a.dir === 'above' ? 'поднялся выше' : 'опустился ниже'} ${numFull(a.level)} — сейчас ${priceFmt(q.price, q.currency)}`);
+    toast(`🔔 ${splitSymbol(a.symbol).display} ${how} ${numFull(a.level)} — сейчас ${priceFmt(q.price, q.currency)}`);
   }
   if (firedAny) {
     saveAlerts();
@@ -1959,7 +2004,8 @@ function renderAlertsPanel() {
     sym.title = 'Открыть график';
     sym.addEventListener('click', () => openDetail(a.symbol));
     row.appendChild(sym);
-    row.appendChild(el('span', 'alert-cond', (a.dir === 'above' ? '↑ ' : '↓ ') + numFull(a.level)));
+    row.appendChild(el('span', 'alert-cond',
+      (a.dir === 'above' ? '↑ ' : a.dir === 'below' ? '↓ ' : '⇄ ') + numFull(a.level)));
     row.appendChild(el('span', 'alert-status',
       a.state === 'fired'
         ? `сработал ${new Date(a.firedAt).toLocaleTimeString('ru-RU')} (${numFull(a.priceAtFire)})`
@@ -1971,8 +2017,10 @@ function renderAlertsPanel() {
         a.state = 'active';
         a.firedAt = null;
         a.priceAtFire = null;
+        if (a.dir === 'cross') a.startSide = null; /* сторона зафиксируется заново */
         saveAlerts();
         renderAlertsPanel();
+        renderChart();
       });
       row.appendChild(re);
     }
@@ -1982,6 +2030,7 @@ function renderAlertsPanel() {
       state.alerts = state.alerts.filter((t) => t !== a);
       saveAlerts();
       renderAlertsPanel();
+      renderChart();
     });
     row.appendChild(x);
     panel.appendChild(row);
@@ -2037,19 +2086,21 @@ function submitAlertForm() {
   if (!state.selected) return;
   const v = parseFloat(String($('#alertFormPrice').value).replace(',', '.'));
   if (!Number.isFinite(v)) { toast('Укажите цену уровня'); return; }
-  const dir = $('#alertFormDir').value === 'above' ? 'above' : 'below';
+  const dir = $('#alertFormDir').value === 'above' ? 'above' : $('#alertFormDir').value === 'cross' ? 'cross' : 'below';
   state.alerts.push({
     id: Date.now() + Math.floor(Math.random() * 1000),
     symbol: state.selected,
     level: v,
     dir,
     state: 'active',
+    startSide: null, /* для «пересечения» — зафиксируется при первом обновлении */
     firedAt: null,
     priceAtFire: null,
   });
   saveAlerts();
   closeAlertForm();
-  toast(`🔔 Алерт создан: ${splitSymbol(state.selected).display} ${dir === 'above' ? 'выше' : 'ниже'} ${numFull(v)}`);
+  toast(`🔔 Алерт создан: ${splitSymbol(state.selected).display} ${dir === 'above' ? 'выше' : dir === 'cross' ? 'пересечение' : 'ниже'} ${numFull(v)}`);
+  renderChart();
 }
 
 /* ================= Прочий UI ================= */
@@ -2390,6 +2441,21 @@ function bindEvents() {
       const d = distToLine(g, L, px, py);
       if (d < bestD) { bestD = d; best = { kind: 'lines', i }; }
     });
+    state.alerts.forEach((a) => {
+      if (a.symbol !== state.selected) return;
+      const d = Math.abs(g.Yp(a.level) - py);
+      if (py >= g.priceTop && py <= g.priceTop + g.priceH && d < bestD) {
+        bestD = d;
+        best = { kind: 'alert', alert: a };
+      }
+    });
+    if (best && best.kind === 'alert') {
+      /* ПКМ рядом с уровнем алерта — удалить его */
+      state.alerts = state.alerts.filter((t) => t !== best.alert);
+      saveAlerts();
+      renderChart();
+      return;
+    }
     if (!best) {
       /* ПКМ по пустому месту графика — быстрый алерт по этой цене */
       const d = geomToData(g, px, py);
