@@ -198,6 +198,7 @@ const state = {
   groupOverrides: {},   // symbol -> категория, заданная вручную перетаскиванием
   colOrder: null,       // порядок колонок таблицы
   colHidden: null,      // Set скрытых колонок
+  cutOpen: false,       // открыт ли авторазрез
   timerId: null,
   nextTickAt: 0,
   searchSeq: 0,
@@ -870,6 +871,7 @@ function openDetail(symbol) {
   if (!window.matchMedia('(min-width: 1080px)').matches) {
     panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
+  hideCut();
   $('#detailSymbol').textContent = splitSymbol(symbol).display;
   $('#detailName').textContent = '';
   $('#detailPrice').textContent = '…';
@@ -915,6 +917,7 @@ async function loadChart() {
     renderDetailHeader(r);
     renderDetailMeta(r);
     renderAnalytics(r);
+    if (state.cutOpen) showCut(); /* пересчёт разреза под новый таймфрейм */
   } catch (err) {
     status.textContent = 'График недоступен: ' + err.message;
     status.hidden = false;
@@ -1066,6 +1069,163 @@ function renderAnalytics(r) {
     d.appendChild(el('span', 'meta-k', k));
     d.appendChild(el('span', 'meta-v', v));
     boxRow.appendChild(d);
+  }
+}
+
+/* ---------- Авторазрез: сводка индикаторов по текущему графику ---------- */
+
+/**
+ * Считает тренд-сигналы по свечам: 5 голосов (EMA20, EMA50, SMA20,
+ * пересечение MACD, направление гистограммы) + инфо-строки.
+ */
+function analyzeSeries(points, interval) {
+  const closes = points.map((p) => p[1]);
+  const n = closes.length;
+  if (n < 30) return null;
+  const i = n - 1;
+  const last = closes[i];
+
+  const rsi = calcRSI(closes, 14);
+  const ema20 = calcEMA(closes, 20);
+  const ema50 = calcEMA(closes, 50);
+  const sma20 = closes.slice(-20).reduce((a, b) => a + b, 0) / 20;
+  const m = calcMACD(closes);
+
+  const rsiV = rsi[i];
+  const above20 = ema20[i] != null && last >= ema20[i];
+  const above50 = ema50[i] != null && last >= ema50[i];
+  const aboveSma = last >= sma20;
+  const macdBull = m.macd[i] != null && m.signal[i] != null && m.macd[i] >= m.signal[i];
+  const histRising = m.hist[i] != null && m.hist[i - 1] != null && m.hist[i] > m.hist[i - 1];
+
+  const bulls = [above20, above50, aboveSma, macdBull, histRising].filter(Boolean).length;
+
+  let min = Infinity, max = -Infinity;
+  for (const p of points) {
+    const c = p[1];
+    if (c < min) min = c;
+    if (c > max) max = c;
+    if (p.length > 5 && p[4] != null && p[5] != null) {
+      if (p[4] > max) max = p[4];
+      if (p[5] < min) min = p[5];
+    }
+  }
+  const pos = max > min ? ((last - min) / (max - min)) * 100 : 50;
+
+  /* годовая волатильность */
+  let annVol = null;
+  const rets = [];
+  for (let k = 1; k < n; k++) {
+    if (closes[k - 1] > 0) rets.push(closes[k] / closes[k - 1] - 1);
+  }
+  if (rets.length >= 10) {
+    const mean = rets.reduce((a, b) => a + b, 0) / rets.length;
+    const variance = rets.reduce((a, b) => a + (b - mean) ** 2, 0) / rets.length;
+    const minutes = ({ '5m': 5, '10m': 10, '15m': 15, '30m': 30, '60m': 60, '1h': 60, '4h': 240 })[interval] || null;
+    const perYear = ({ '1d': 252, '1wk': 52, '1mo': 12 })[interval] || (minutes ? 252 * (390 / minutes) : 252);
+    annVol = Math.sqrt(variance) * Math.sqrt(perYear) * 100;
+  }
+
+  let rsiText = '—', rsiCls = '';
+  if (rsiV != null) {
+    if (rsiV >= 70) { rsiText = rsiV.toFixed(1) + ' · перекуплен'; rsiCls = 'down'; }
+    else if (rsiV <= 30) { rsiText = rsiV.toFixed(1) + ' · перепродан'; rsiCls = 'up'; }
+    else rsiText = rsiV.toFixed(1) + ' · нейтрально';
+  }
+
+  const rows = [
+    ['RSI(14)', rsiText, rsiCls],
+    ['Цена vs EMA20', `${numFull(ema20[i])} · ${above20 ? 'выше' : 'ниже'}`, above20 ? 'up' : 'down'],
+    ['Цена vs EMA50', `${numFull(ema50[i])} · ${above50 ? 'выше' : 'ниже'}`, above50 ? 'up' : 'down'],
+    ['SMA20', `${numFull(sma20)} · ${aboveSma ? 'выше' : 'ниже'}`, aboveSma ? 'up' : 'down'],
+    ['MACD / сиг.', `${numFull(m.macd[i])} / ${numFull(m.signal[i])} · ${macdBull ? 'бычье' : 'медвежье'}`, macdBull ? 'up' : 'down'],
+    ['Гист. MACD', m.hist[i] == null ? '—' : (histRising ? 'растёт' : 'падает'), histRising ? 'up' : 'down'],
+    ['Волатильность', annVol != null ? '≈ ' + numFull(annVol) + ' % год.' : '—', ''],
+    ['Диапазон периода', `${numShort(min)} … ${numShort(max)} · ${Math.round(pos)} %`, pos >= 50 ? 'up' : 'down'],
+  ];
+
+  let verdict, vCls;
+  if (bulls >= 4) { verdict = 'Сильный бычий тренд'; vCls = 'up'; }
+  else if (bulls === 3) { verdict = 'Бычий уклон'; vCls = 'up'; }
+  else if (bulls === 2) { verdict = 'Смешанный / боковик'; vCls = 'neutral'; }
+  else if (bulls === 1) { verdict = 'Медвежий уклон'; vCls = 'down'; }
+  else { verdict = 'Сильный медвежий тренд'; vCls = 'down'; }
+
+  let note = '';
+  if (rsiV != null && rsiV <= 30) note = 'перепроданность — возможен технический отскок';
+  else if (rsiV != null && rsiV >= 70) note = 'перекупленность — риск отката';
+
+  return { rows, bulls, verdict, vCls, note };
+}
+
+function renderCutPart(a, verdictSel, rowsSel) {
+  const v = $(verdictSel);
+  v.textContent = '';
+  v.appendChild(el('span', 'muted', 'Тренд:'));
+  v.appendChild(el('span', 'pill ' + (a.vCls || 'neutral'), a.verdict));
+  v.appendChild(el('span', 'cut-votes', `сигналы: ${a.bulls} за рост · ${5 - a.bulls} против`));
+  if (a.note) v.appendChild(el('span', 'cut-note', '· ' + a.note));
+
+  const box = $(rowsSel);
+  box.textContent = '';
+  for (const [k, val, cls] of a.rows) {
+    const d = el('div', 'meta-item' + (cls ? ' ' + cls : ''));
+    d.appendChild(el('span', 'meta-k', k));
+    d.appendChild(el('span', 'meta-v', val));
+    box.appendChild(d);
+  }
+}
+
+let cutSeq = 0;
+
+function showCut() {
+  const r = state.lastChart;
+  if (!r || !r.points || r.points.length < 30) {
+    toast('Мало свечей для разреза — выберите старший таймфрейм');
+    return;
+  }
+  const a = analyzeSeries(r.points, r.interval);
+  if (!a) { toast('Мало свечей для разреза'); return; }
+  state.cutOpen = true;
+  $('#cutBtn').classList.add('active');
+  $('#cutBlock').hidden = false;
+  const tf = (RANGES.find((x) => x.key === state.range) || {}).label || state.range;
+  $('#cutTitle').textContent = `⚡ Разрез — ${tf}`;
+  renderCutPart(a, '#cutVerdict', '#cutRows');
+  if (state.range === '1y') {
+    $('#cutDaily').hidden = true;
+  } else {
+    loadDailyCut();
+  }
+}
+
+function hideCut() {
+  state.cutOpen = false;
+  cutSeq++;
+  $('#cutBlock').hidden = true;
+  $('#cutBtn').classList.remove('active');
+}
+
+async function loadDailyCut() {
+  const symbol = state.selected;
+  if (!symbol) return;
+  const seq = ++cutSeq;
+  const daily = $('#cutDaily');
+  daily.hidden = false;
+  const verdictBox = $('#cutDailyVerdict');
+  const rowsBox = $('#cutDailyRows');
+  verdictBox.textContent = 'Считаю дневные свечи…';
+  verdictBox.className = 'cut-verdict';
+  rowsBox.textContent = '';
+  try {
+    const r = await fetchJSON(`/api/chart/${encodeURIComponent(symbol)}?range=1y`);
+    if (seq !== cutSeq || !state.cutOpen || state.selected !== symbol) return;
+    const a = analyzeSeries(r.points, r.interval);
+    if (!a) { verdictBox.textContent = 'Мало дневных данных'; return; }
+    renderCutPart(a, '#cutDailyVerdict', '#cutDailyRows');
+  } catch (err) {
+    if (seq !== cutSeq) return;
+    verdictBox.textContent = 'Дневные недоступны: ' + err.message;
   }
 }
 
@@ -1529,6 +1689,14 @@ function buildRangeBar() {
     });
     bar.appendChild(b);
   }
+  const cut = el('button', 'range-btn cut-btn', '⚡ Разрез');
+  cut.id = 'cutBtn';
+  cut.title = 'Технический авторазрез: тренд, RSI, MACD, EMA, волатильность, диапазон';
+  cut.addEventListener('click', () => {
+    if (state.cutOpen) hideCut();
+    else showCut();
+  });
+  bar.appendChild(cut);
   updateRangeBar();
 }
 

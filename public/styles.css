@@ -563,6 +563,31 @@ button.rm:hover { color: var(--red); background: rgba(239, 68, 68, 0.12); }
 }
 #analyticsBlock .meta-row { padding-top: 0; }
 
+/* ---------- Авторазрез ---------- */
+
+.cut-block { padding: 10px 20px 0; }
+.cut-block .analytics-head { padding: 2px 0 8px; }
+.cut-block .meta-row { padding: 0 0 6px; }
+
+.cut-verdict {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 2px 0 10px;
+  font-size: 14px;
+}
+.cut-votes, .cut-note { color: var(--muted); font-size: 12.5px; }
+.cut-btn { margin-left: auto; }
+
+#cutDaily {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(148, 163, 184, 0.22);
+}
+
+.pill.neutral { background: rgba(148, 163, 184, 0.13); color: var(--muted); }
+
 /* ---------- Подвал и тосты ---------- */
 
 .foot {
