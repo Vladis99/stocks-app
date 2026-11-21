@@ -644,6 +644,213 @@ async function moexSearch(q) {
 const MOEX_SEARCH_TYPES = new Set(['common_share', 'preferred_share', 'depositary_receipt', 'stock_index']);
 
 /* ================================================================
+ *  MX1! — непрерывный фьючерс на Индекс МосБиржи (MIX)
+ *
+ *  Склеивает квартальные контракты MX (MXZ5, MXH6, MXM6, MXU6, MXZ6, ...)
+ *  с рынка FORTS. Ролл на следующий контракт — за 2 дня до третьей
+ *  пятницы месяца экспирации (март/июнь/сентябрь/декабрь; фактическая
+ *  экспирация у MIX — третий четверг, ролл по ТЗ раньше).
+ *  Разрыв контанго/бэквордации компенсируется true-backward adjustment:
+ *  текущий сегмент остаётся в реальных ценах, более старые сдвигаются
+ *  к его уровню через разрывы на стыках (серия непрерывна).
+ * ================================================================ */
+
+const FORTS_BASE = '/iss/engines/futures/markets/forts/boards/RFUD';
+const MX_ROLL_SHIFT = 2;             // за сколько дней до третьей пятницы ролл
+const MX_ROLL_MONTHS = [2, 5, 8, 11]; // март/июнь/сентябрь/декабрь (JS-месяцы)
+const MX_MONTH_CODE = { 2: 'H', 5: 'M', 8: 'U', 11: 'Z' };
+const MX_TTL = 60_000;
+const mxCache = new Map(); // range -> { at, data }
+
+function thirdFridayDay(y, m0) {
+  for (let d = 15; d <= 21; d++) {
+    if (new Date(Date.UTC(y, m0, d)).getUTCDay() === 5) return d;
+  }
+  return 15;
+}
+
+/** Полночь МСК дня ролла: третья пятница месяца экспирации минус N дней. */
+function mxRollTs(y, m0) {
+  return Date.UTC(y, m0, thirdFridayDay(y, m0) - MX_ROLL_SHIFT) - 3 * 3600 * 1000;
+}
+
+function mxSecid(y, m0) {
+  return 'MX' + MX_MONTH_CODE[m0] + String(y % 10);
+}
+
+/** Сегменты непрерывного ряда от fromTs до сейчас (от старых к новым). */
+function mxSegments(fromTs) {
+  const now = Date.now();
+  const out = [];
+  const quarters = [];
+  const d0 = new Date(fromTs);
+  d0.setUTCMonth(d0.getUTCMonth() - 6);
+  for (let y = d0.getUTCFullYear() - 1; y <= d0.getUTCFullYear() + 2; y++) {
+    for (const m0 of MX_ROLL_MONTHS) quarters.push({ y, m0 });
+  }
+  quarters.sort((a, b) => mxRollTs(a.y, a.m0) - mxRollTs(b.y, b.m0));
+  let prev = fromTs;
+  for (const q of quarters) {
+    const roll = mxRollTs(q.y, q.m0);
+    if (roll <= fromTs) continue;
+    const from = Math.max(fromTs, prev);
+    const till = Math.min(roll, now);
+    if (till > from) out.push({ secid: mxSecid(q.y, q.m0), fromTs: from, tillTs: till });
+    prev = roll;
+    if (roll > now) break;
+  }
+  return out;
+}
+
+/** Свечи ISS (акции/фьючерсы) окнами по календарным дням (лимит ~500). */
+async function issCandlesWindows(basePath, interval, fromDate, tillDate, perDay) {
+  const out = [];
+  const seen = new Set();
+  const windowDays = Math.max(1, Math.floor(450 / perDay));
+  let start = new Date(fromDate);
+  start.setHours(0, 0, 0, 0);
+  while (start.getTime() <= tillDate.getTime()) {
+    const end = new Date(Math.min(start.getTime() + windowDays * 86400000 - 1, tillDate.getTime()));
+    const url = issUrl(`${basePath}?iss.meta=off&interval=${interval}&from=${fmtYmd(start)}&till=${fmtYmd(end)}`);
+    const json = await getJSON(url);
+    for (const r of zipIss(json.candles)) {
+      const p = MOEX_CANDLE_MAP(r);
+      if (!seen.has(p[0])) { seen.add(p[0]); out.push(p); }
+    }
+    start = new Date(end.getTime() + 86400000);
+  }
+  out.sort((a, b) => a[0] - b[0]);
+  return out;
+}
+
+/** Котировка MX1!: текущий фронт-контракт с FORTS. */
+async function mxContinuousQuote() {
+  const segs = mxSegments(Date.now() - 7 * 86400000);
+  const front = segs.length ? segs[segs.length - 1] : null;
+  if (!front) throw notFoundErr('Контракты MX недоступны');
+  const url = issUrl(`${FORTS_BASE}/securities/${front.secid}.json?iss.meta=off&iss.only=securities,marketdata`);
+  const json = await getJSON(url);
+  const s = zipIss(json.securities)[0] || {};
+  const md = zipIss(json.marketdata)[0] || {};
+  const price = numOrNull(md.LAST);
+  const previousClose = numOrNull(s.PREVPRICE) != null ? numOrNull(s.PREVPRICE) : numOrNull(s.PREVSETTLEPRICE);
+  if (price == null) throw notFoundErr('FORTS не вернул цену MX');
+  const change = price != null && previousClose != null ? round2(price - previousClose) : null;
+  const changePercent = change != null && previousClose ? round2((change / previousClose) * 100) : null;
+
+  let spark = [];
+  let sparkHour = [];
+  try {
+    const dayPts = await issCandlesWindows(
+      `${FORTS_BASE}/securities/${front.secid}/candles.json`, '10', lastTradingDay(), new Date(), 100);
+    spark = downsample(dayPts, 60);
+    sparkHour = hourTail(dayPts);
+  } catch { /* спарки опциональны */ }
+
+  return {
+    source: 'MOEX',
+    notFound: false,
+    symbol: 'MX1!',
+    category: 'index',
+    name: (s.SHORTNAME || 'MIX') + ' · MX1!',
+    fullName: 'Фьючерс на Индекс МосБиржи (MIX), непрерывная склейка',
+    exchange: 'МосБиржа · FORTS',
+    currency: null, /* пункты индекса */
+    price,
+    previousClose,
+    change,
+    changePercent,
+    dayHigh: numOrNull(md.HIGH),
+    dayLow: numOrNull(md.LOW),
+    volume: numOrNull(md.VOLTODAY),
+    marketTime: md.SYSTIME ? parseMoexTime(md.SYSTIME) : Date.now(),
+    spark,
+    sparkHour,
+  };
+}
+
+/** Close старого контракта на баре, ближайшем к первому бару нового
+ *  сегмента — тот же день ролла (корректная пара для замера разрыва). */
+function mxCloseNear(points, targetTs, notLaterTs) {
+  let best = null;
+  let bestD = Infinity;
+  for (const p of points) {
+    if (p[0] > notLaterTs) break;
+    const d = Math.abs(p[0] - targetTs);
+    if (d < bestD) { bestD = d; best = p[1]; }
+  }
+  return best;
+}
+
+/** История MX1!: сегменты контрактов + backward adjustment. */
+async function mxContinuousHistory(range) {
+  const cached = mxCache.get(range);
+  if (cached && Date.now() - cached.at < MX_TTL) return cached.data;
+
+  const cfg = MOEX_RANGE[range] || MOEX_RANGE['1mo'];
+  const fromTs = (cfg.days == null ? lastTradingDay() : daysAgo(cfg.days)).getTime();
+  const segments = mxSegments(fromTs);
+  const perDay = MOEX_PER_DAY[cfg.interval] || 17;
+
+  const segArrays = [];
+  for (const seg of segments) {
+    try {
+      const points = await issCandlesWindows(
+        `${FORTS_BASE}/securities/${seg.secid}/candles.json`,
+        cfg.interval, new Date(seg.fromTs), new Date(seg.tillTs + 86400000), perDay);
+      if (points.length) segArrays.push({ seg, points });
+    } catch { /* контракт недоступен — сегмент пропущен */ }
+  }
+  if (!segArrays.length) throw httpErr(503, 'Свечи контрактов MIX недоступны');
+
+  /* true-backward adjustment: свежий сегмент — реальные цены (сдвиг 0),
+     каждый более старый подтягивается к уровню нового через разрыв ролла.
+     Разрыв = close нового минус close старого на ОДНОМ дне ролла
+     (обе бумаги торгуются в день перехода). */
+  const add = new Array(segArrays.length).fill(0);
+  let cum = 0;
+  for (let i = segArrays.length - 1; i >= 0; i--) {
+    add[i] = cum;
+    if (i > 0) {
+      const newFirst = segArrays[i].points[0];
+      const rollTs = segArrays[i].seg.fromTs;
+      const oldClose = mxCloseNear(segArrays[i - 1].points, newFirst[0], rollTs + 86400000 - 1);
+      if (oldClose != null) cum += newFirst[1] - oldClose;
+    }
+  }
+
+  const points = [];
+  const seenTs = new Set();
+  segArrays.forEach((sa, i) => {
+    for (const p of sa.points) {
+      if (p[0] >= sa.seg.tillTs && i < segArrays.length - 1) continue; /* день ролла покажет новый контракт */
+      const adj = [
+        p[0],
+        round2(p[1] + add[i]),
+        p[2] != null ? p[2] : null,
+        p[3] != null ? round2(p[3] + add[i]) : null,
+        p[4] != null ? round2(p[4] + add[i]) : null,
+        p[5] != null ? round2(p[5] + add[i]) : null,
+      ];
+      if (!seenTs.has(adj[0])) { seenTs.add(adj[0]); points.push(adj); }
+    }
+  });
+  points.sort((a, b) => a[0] - b[0]);
+
+  const data = {
+    points,
+    currency: null,
+    name: 'Фьючерс MIX · MX1! (непрерывный)',
+    exchange: 'МосБиржа · FORTS',
+    price: points.length ? points[points.length - 1][1] : null,
+    previousClose: null,
+    chartSource: `MOEX ISS · склейка ${segArrays.length} контрактов, ролл за ${MX_ROLL_SHIFT} дн. до 3-й пятницы`,
+  };
+  mxCache.set(range, { at: Date.now(), data });
+  return data;
+}
+
+/* ================================================================
  *  СПБ Биржа — публичный API сайта
  * ================================================================ */
 
@@ -828,6 +1035,17 @@ async function getQuote(raw) {
   const rawUp = String(raw).toUpperCase();
   const parsed = parseSymbol(rawUp);
 
+  /* непрерывный фьючерс MX1! (склейка контрактов MIX) */
+  if (rawUp === 'MX1!') {
+    try {
+      return await mxContinuousQuote();
+    } catch (err) {
+      if (err.code === 'NOT_FOUND') return { symbol: rawUp, notFound: true };
+      log(`FORTS недоступен для MX1!: ${err.message}`);
+      return { symbol: rawUp, unavailable: true, source: 'MOEX', exchange: 'МосБиржа · FORTS' };
+    }
+  }
+
   if (parsed.source === 'MOEX') {
     try {
       const q = await moexQuote(parsed.ticker);
@@ -898,6 +1116,27 @@ async function getHistory(raw, range) {
   const rng = RANGES.includes(range) ? range : '4h';
 
   const canonical = rng === '4h' ? '4h' : null;
+
+  /* непрерывный фьючерс MX1! */
+  if (rawUp === 'MX1!') {
+    try {
+      const data = await mxContinuousHistory(rng);
+      if (rng === '4h') data.points = aggregate4h(data.points);
+      return {
+        symbol: rawUp, range: rng,
+        interval: canonical || (MOEX_RANGE[rng] || MOEX_RANGE['1mo']).label,
+        ...data,
+      };
+    } catch (err) {
+      if (err.code === 'NOT_FOUND') {
+        const nf = notFoundErr(`Тикер ${rawUp} не найден`);
+        nf.status = 404;
+        throw nf;
+      }
+      log(`История MX1! недоступна: ${err.message}`);
+      throw httpErr(503, `FORTS недоступен: ${err.message}`);
+    }
+  }
 
   /* ---- МосБиржа ---- */
   if (parsed.source === 'MOEX') {
@@ -1004,6 +1243,16 @@ async function searchAll(q) {
   const primary = cyr ? [...mx, ...sp, ...yf] : [...yf, ...mx, ...sp];
   const seen = new Set();
   const items = [];
+  /* непрерывный фьючерс MX1! — по любому запросу про MX */
+  if (/^mx/i.test(q.trim())) {
+    items.push({
+      symbol: 'MX1!',
+      name: 'Фьючерс MIX — Индекс МосБиржи (склейка контрактов)',
+      exchange: 'МосБиржа · FORTS',
+      type: 'futures',
+    });
+    seen.add('MX1!');
+  }
   for (const it of primary) {
     if (!it || !it.symbol || seen.has(it.symbol.toUpperCase())) continue;
     seen.add(it.symbol.toUpperCase());

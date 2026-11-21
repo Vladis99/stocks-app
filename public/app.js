@@ -112,8 +112,8 @@ function sourceLabel(q) {
 
 /* ================= Состояние ================= */
 
-const DEFAULT_SYMBOLS = ['AAPL', 'NVDA', 'MOEX:IMOEX', 'MOEX:SBER', 'MOEX:GAZP', 'SPB:AAPL', 'BABA', '0700.HK', 'BTC-USD', 'BZ=F'];
-const POPULAR = ['AAPL', 'NVDA', 'MOEX:IMOEX', 'MOEX:SBER', 'MOEX:GAZP', 'SPB:TSLA', 'BABA', '0700.HK', '000001.SS', 'BTC-USD', 'ETH-USD', 'BZ=F', 'GC=F'];
+const DEFAULT_SYMBOLS = ['AAPL', 'NVDA', 'MOEX:IMOEX', 'MOEX:SBER', 'MOEX:GAZP', 'SPB:AAPL', 'BABA', '0700.HK', 'BTC-USD', 'BZ=F', 'MX1!'];
+const POPULAR = ['AAPL', 'NVDA', 'MOEX:IMOEX', 'MOEX:SBER', 'MOEX:GAZP', 'SPB:TSLA', 'BABA', '0700.HK', '000001.SS', 'MX1!', 'BTC-USD', 'ETH-USD', 'BZ=F', 'GC=F'];
 const LS_SYMBOLS = 'stocks-app.watchlist.v1';
 const LS_INTERVAL = 'stocks-app.interval.v1';
 const LS_INDICATORS = 'stocks-app.indicators.v1';
@@ -342,6 +342,7 @@ function guessCategory(symbol) {
   if (/[A-Z0-9]{2,8}-USD$/.test(s)) return 'crypto';
   if (s.endsWith('=F')) return 'commodity';
   if (s.startsWith('^')) return 'index';
+  if (/^MX\d!$/.test(s)) return 'index'; /* непрерывные фьючерсы MIX */
   if (/\.(SS|SZ|HK)$/.test(s)) return 'china';
   if (s.startsWith('MOEX:')) return 'russia';
   return 'america';
