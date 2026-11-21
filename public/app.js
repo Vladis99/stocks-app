@@ -195,7 +195,6 @@ const state = {
   range: DEFAULT_RANGE,
   chartStyle: 'candles', // 'line' | 'candles'
   lastChart: null,        // последний ответ /api/chart
-  lastInd: null,         // посчитанные индикаторы для последнего графика
   chartGeom: null,       // геометрия отрисовки для ховера
   indicators: { volume: true, rsi: true, macd: true, ema: true },
   groupOverrides: {},   // symbol -> категория, заданная вручную перетаскиванием
@@ -889,7 +888,6 @@ function openDetail(symbol) {
   $('#detailPrice').textContent = '…';
   $('#detailChange').textContent = '';
   state.lastChart = null;
-  state.lastInd = null;
   updateRangeBar();
   loadChart();
 }
@@ -897,7 +895,6 @@ function openDetail(symbol) {
 function closeDetail() {
   state.selected = null;
   state.lastChart = null;
-  state.lastInd = null;
   state.chartGeom = null;
   hover.idx = null;
   $('#detailPanel').hidden = true;
@@ -1264,7 +1261,6 @@ function renderChart() {
     ctx.textBaseline = 'middle';
     ctx.fillText('Нет данных за выбранный период', W / 2, H0 / 2);
     state.chartGeom = null;
-    state.lastInd = null;
     hideTooltip();
     return;
   }
@@ -1295,7 +1291,6 @@ function renderChart() {
     ? { macd: macdF.macd.slice(i0, i1), signal: macdF.signal.slice(i0, i1), hist: macdF.hist.slice(i0, i1) }
     : null;
   const showVol = ind.volume && vols.some((v) => v != null && v > 0);
-  state.lastInd = { ema20, ema50, rsi, macd };
 
   /* раскладка панелей */
   const pad = { l: 62, r: 72, t: 16, b: 26 };
@@ -1679,25 +1674,11 @@ function showTooltip(p, x, y) {
   const tip = $('#chartTooltip');
   const r = state.lastChart;
   const cur = r.currency !== undefined ? r.currency : null;
+  /* цена + время + макс/мин свечи (вертикально), без индикаторов */
   let html = `<b>${escapeHtml(priceFmt(p[1], cur))}</b><span class="tip-time">${escapeHtml(fmtFullTick(p[0]))}</span>`;
-  /* OHLC свечи: открытие / макс / мин */
-  if (p.length > 5 && p[3] != null && p[4] != null && p[5] != null) {
-    html += `<span class="tip-row">О ${escapeHtml(numFull(p[3]))} · <span class="tip-up">М ${escapeHtml(numFull(p[4]))}</span> · <span class="tip-down">м ${escapeHtml(numFull(p[5]))}</span></span>`;
-  }
-  const i = hover.idx;
-  if (i != null) {
-    if (state.indicators.volume && p.length > 2 && p[2] != null && p[2] > 0) {
-      html += `<span class="tip-row">Объём: ${volumeFmt(p[2])}</span>`;
-    }
-    const li = state.lastInd;
-    if (li) {
-      if (li.rsi && li.rsi[i] != null) {
-        html += `<span class="tip-row">RSI: ${li.rsi[i].toLocaleString('ru-RU', { maximumFractionDigits: 1, minimumFractionDigits: 1 })}</span>`;
-      }
-      if (li.macd && li.macd.macd[i] != null && li.macd.signal[i] != null) {
-        html += `<span class="tip-row">MACD: ${numFull(li.macd.macd[i])} · сиг. ${numFull(li.macd.signal[i])}</span>`;
-      }
-    }
+  if (p.length > 5 && p[4] != null && p[5] != null) {
+    html += `<span class="tip-row tip-up">Макс ${escapeHtml(numFull(p[4]))}</span>`;
+    html += `<span class="tip-row tip-down">Мин ${escapeHtml(numFull(p[5]))}</span>`;
   }
   tip.innerHTML = html;
   tip.hidden = false;
