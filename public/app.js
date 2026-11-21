@@ -142,6 +142,7 @@ const COLUMNS = [
   { key: 'price', label: 'Цена', num: true },
   { key: 'change', label: 'Изм.', num: true },
   { key: 'pct', label: 'Изм. %', num: true },
+  { key: 'hourPct', label: 'Час %', num: true },
   { key: 'range', label: 'Диапазон', num: true },
   { key: 'sparkDay', label: 'Сессия' },
   { key: 'sparkHour', label: 'Час' },
@@ -418,7 +419,13 @@ function initColumns() {
   const valid = COLUMNS.map((c) => c.key);
   const saved = loadLS(LS_COLS, null);
   let order = (saved && Array.isArray(saved.order)) ? saved.order.filter((k) => valid.includes(k)) : valid.slice();
-  for (const k of valid) if (!order.includes(k)) order.push(k);
+  /* новые колонки добавляются перед кнопкой удаления, а не после неё */
+  for (const k of valid) {
+    if (order.includes(k)) continue;
+    const rmIdx = order.indexOf('rm');
+    if (rmIdx === -1) order.push(k);
+    else order.splice(rmIdx, 0, k);
+  }
   state.colOrder = order;
   let hidden = (saved && Array.isArray(saved.hidden)) ? saved.hidden.filter((k) => valid.includes(k)) : DEFAULT_HIDDEN.slice();
   hidden = hidden.filter((k) => !(COLUMNS.find((c) => c.key === k) || {}).fixed);
@@ -585,6 +592,16 @@ function buildGroupHead(g, count) {
   return tr;
 }
 
+/* Процент изменения за последний час — по тем же точкам,
+   что и мини-график «Час». */
+function hourPctOf(q) {
+  const h = q && q.sparkHour;
+  if (!h || h.length < 2) return null;
+  const first = h[0][1];
+  const last = h[h.length - 1][1];
+  return first ? (last / first - 1) * 100 : null;
+}
+
 /* Ячейка строки по ключу колонки. */
 function cellFor(col, symbol, q, parts) {
   const key = col.key;
@@ -639,6 +656,14 @@ function cellFor(col, symbol, q, parts) {
     case 'pct': {
       const td = el('td', 'num');
       td.appendChild(el('span', 'pill ' + (up ? 'up' : 'down'), pctFmt(q.changePercent)));
+      return td;
+    }
+    case 'hourPct': {
+      const hp = hourPctOf(q);
+      if (hp == null) return el('td', 'num muted', '—');
+      const td = el('td', 'num');
+      td.appendChild(el('span', 'pill ' + (hp >= 0 ? 'up' : 'down'), pctFmt(hp)));
+      td.title = 'Изменение за последний час';
       return td;
     }
     case 'range': {
