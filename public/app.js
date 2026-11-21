@@ -119,6 +119,7 @@ const LS_INTERVAL = 'stocks-app.interval.v1';
 const LS_INDICATORS = 'stocks-app.indicators.v1';
 const LS_CHART_STYLE = 'stocks-app.chartstyle.v1';
 const LS_GROUPS = 'stocks-app.groups.v1';
+const LS_DRAWINGS = 'stocks-app.drawings.v1';
 
 /* Группы списка наблюдения (в порядке отображения). */
 const GROUP_DEFS = [
@@ -199,6 +200,12 @@ const state = {
   colOrder: null,       // порядок колонок таблицы
   colHidden: null,      // Set скрытых колонок
   cutOpen: false,       // открыт ли авторазрез
+  view: null,           // окно графика [i0, i1] при зуме (null = всё)
+  drawTool: null,       // 'line' | 'level' | null
+  drawPts: [],          // якоря строящейся линии
+  drawCursor: null,     // позиция курсора в режиме рисования
+  panning: null,        // сдвиг графика мышью
+  drawings: null,       // {lines:[], levels:[]} для текущего тикера
   timerId: null,
   nextTickAt: 0,
   searchSeq: 0,
@@ -872,6 +879,10 @@ function openDetail(symbol) {
     panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
   hideCut();
+  state.drawings = drawingsFor(symbol);
+  state.view = null;
+  state.drawPts = [];
+  setDrawTool(null);
   $('#detailSymbol').textContent = splitSymbol(symbol).display;
   $('#detailName').textContent = '';
   $('#detailPrice').textContent = '…';
@@ -911,6 +922,10 @@ async function loadChart() {
     if (state.selected !== symbol || state.range !== range) return; // ответ устарел
     if (r.resolved && r.resolved !== symbol) state.selected = r.resolved;
     state.lastChart = r;
+    state.view = null;
+    state.drawPts = [];
+    state.drawCursor = null;
+    if (r.resolved && r.resolved !== symbol) state.drawings = drawingsFor(state.selected);
     hover.idx = null;
     status.hidden = true;
     renderChart();
@@ -1294,6 +1309,55 @@ function seriesLine(ctx, series, pts, X, Y, color, width) {
   ctx.stroke();
 }
 
+/* ---------- Рисование: линии и уровни (сохраняются по тикеру) ---------- */
+
+function drawingsFor(symbol) {
+  const all = loadLS(LS_DRAWINGS, {});
+  return (all && typeof all === 'object' && all[symbol]) || { lines: [], levels: [] };
+}
+
+function saveDrawings() {
+  if (!state.selected || !state.drawings) return;
+  const all = loadLS(LS_DRAWINGS, {});
+  all[state.selected] = state.drawings;
+  saveLS(LS_DRAWINGS, all);
+}
+
+function setDrawTool(tool) {
+  state.drawTool = tool || null;
+  state.drawPts = [];
+  state.drawCursor = null;
+  $$('.tool-btn').forEach((b) => b.classList.toggle('active', b.dataset.tool === tool));
+  if (state.lastChart) renderChart();
+}
+
+/** Пиксели -> (время, цена) по геометрии графика. */
+function geomToData(g, px, py) {
+  const x = Math.min(Math.max(px, g.pad.l), g.pad.l + g.iw);
+  const t = g.t0 + ((x - g.pad.l) / g.iw) * g.spanT;
+  const y = Math.min(Math.max(py, g.priceTop), g.priceTop + g.priceH);
+  const p = g.max - ((y - g.priceTop) / g.priceH) * (g.max - g.min);
+  return { t, p };
+}
+
+function segDist(px, py, x1, y1, x2, y2) {
+  const dx = x2 - x1, dy = y2 - y1;
+  const len2 = dx * dx + dy * dy;
+  if (len2 === 0) return Math.hypot(px - x1, py - y1);
+  let t = ((px - x1) * dx + (py - y1) * dy) / len2;
+  t = Math.max(0, Math.min(1, t));
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
+
+/** Расстояние до бесконечной трендовой линии в пикселях. */
+function distToLine(g, L, px, py) {
+  if (L.t1 === L.t2) return Math.abs(g.X(L.t1) - px);
+  const slope = (L.p2 - L.p1) / (L.t2 - L.t1);
+  const pA = L.p1 + slope * (g.t0 - L.t1);
+  const pB = L.p1 + slope * (g.t0 + g.spanT - L.t1);
+  return segDist(px, py, g.pad.l, g.Yp(pA), g.pad.l + g.iw, g.Yp(pB));
+}
+
 function renderChart() {
   const r = state.lastChart;
   const wrap = $('#chartWrap');
@@ -1317,16 +1381,31 @@ function renderChart() {
     return;
   }
 
-  const pts = r.points;
-  const closes = pts.map((p) => p[1]);
+  /* окно просмотра (зум/сдвиг) по полному массиву свечей;
+     индикаторы считаются по всем свечам, отрисовка — по окну */
+  const full = r.points;
+  let i0 = 0, i1 = full.length;
+  if (state.view) {
+    i0 = Math.max(0, Math.min(state.view[0], Math.max(0, full.length - 15)));
+    i1 = Math.min(full.length, Math.max(i0 + 15, state.view[1]));
+  }
+  const pts = full.slice(i0, i1);
+  const closesFull = full.map((p) => p[1]);
   const vols = pts.map((p) => (p.length > 2 ? p[2] : null));
+  const closes = pts.map((p) => p[1]);
   const ind = state.indicators;
 
-  /* индикаторы */
-  const ema20 = ind.ema ? calcEMA(closes, 20) : null;
-  const ema50 = ind.ema ? calcEMA(closes, 50) : null;
-  const rsi = ind.rsi ? calcRSI(closes, 14) : null;
-  const macd = ind.macd ? calcMACD(closes, 12, 26, 9) : null;
+  /* индикаторы: полный расчёт, срез под окно */
+  const ema20F = ind.ema ? calcEMA(closesFull, 20) : null;
+  const ema50F = ind.ema ? calcEMA(closesFull, 50) : null;
+  const rsiF = ind.rsi ? calcRSI(closesFull, 14) : null;
+  const macdF = ind.macd ? calcMACD(closesFull, 12, 26, 9) : null;
+  const ema20 = ema20F ? ema20F.slice(i0, i1) : null;
+  const ema50 = ema50F ? ema50F.slice(i0, i1) : null;
+  const rsi = rsiF ? rsiF.slice(i0, i1) : null;
+  const macd = macdF
+    ? { macd: macdF.macd.slice(i0, i1), signal: macdF.signal.slice(i0, i1), hist: macdF.hist.slice(i0, i1) }
+    : null;
   const showVol = ind.volume && vols.some((v) => v != null && v > 0);
   state.lastInd = { ema20, ema50, rsi, macd };
 
@@ -1452,6 +1531,105 @@ function renderChart() {
       ctx.fillStyle = '#a78bfa';
       ctx.fillText('EMA 50', pad.l + 60, priceTop + 4);
     }
+  }
+
+  /* пользовательские линии и уровни: якоря в координатах время-цена,
+     поэтому сохраняются при смене таймфрейма; клип по ценовой панели */
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(pad.l, priceTop, iw, priceH);
+  ctx.clip();
+
+  const DR = state.drawings || { lines: [], levels: [] };
+  for (const lv of DR.levels) {
+    const y = Yp(lv.p);
+    ctx.strokeStyle = 'rgba(34, 211, 238, 0.85)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(pad.l, y);
+    ctx.lineTo(W - pad.r, y);
+    ctx.stroke();
+    /* ценник уровня справа */
+    ctx.font = '10px system-ui, sans-serif';
+    const lvLabel = numShort(lv.p);
+    const lw = Math.min(ctx.measureText(lvLabel).width + 10, pad.r - 12);
+    roundRect(ctx, W - pad.r - lw - 3, y - 8, lw, 16, 4);
+    ctx.fillStyle = 'rgba(34, 211, 238, 0.92)';
+    ctx.fill();
+    ctx.fillStyle = '#0b0f17';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(lvLabel, W - pad.r - 3 - lw / 2, y);
+  }
+  for (const L of DR.lines) {
+    ctx.strokeStyle = 'rgba(249, 115, 22, 0.9)';
+    ctx.lineWidth = 1.5;
+    if (L.t1 === L.t2) {
+      const x = X(L.t1);
+      ctx.beginPath();
+      ctx.moveTo(x, priceTop);
+      ctx.lineTo(x, priceTop + priceH);
+      ctx.stroke();
+      continue;
+    }
+    /* бесконечная прямая через два якоря — видна на любом ТФ */
+    const slope = (L.p2 - L.p1) / (L.t2 - L.t1);
+    const pA = L.p1 + slope * (t0 - L.t1);
+    const pB = L.p1 + slope * (t1 - L.t1);
+    ctx.beginPath();
+    ctx.moveTo(pad.l, Yp(pA));
+    ctx.lineTo(W - pad.r, Yp(pB));
+    ctx.stroke();
+    for (const a of [[L.t1, L.p1], [L.t2, L.p2]]) {
+      if (a[0] >= t0 && a[0] <= t1) {
+        ctx.fillStyle = 'rgba(249, 115, 22, 1)';
+        ctx.beginPath();
+        ctx.arc(X(a[0]), Yp(a[1]), 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  /* предпросмотр рисования */
+  if (state.drawTool === 'level' && state.drawCursor) {
+    const y = Yp(state.drawCursor.p);
+    ctx.setLineDash([5, 4]);
+    ctx.strokeStyle = 'rgba(34, 211, 238, 0.7)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(pad.l, y);
+    ctx.lineTo(W - pad.r, y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  if (state.drawTool === 'line') {
+    for (const aPt of state.drawPts) {
+      ctx.fillStyle = 'rgba(249, 115, 22, 1)';
+      ctx.beginPath();
+      ctx.arc(X(aPt.t), Yp(aPt.p), 3.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (state.drawPts.length === 1 && state.drawCursor) {
+      const a0 = state.drawPts[0];
+      ctx.setLineDash([5, 4]);
+      ctx.strokeStyle = 'rgba(249, 115, 22, 0.7)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(X(a0.t), Yp(a0.p));
+      ctx.lineTo(X(state.drawCursor.t), Yp(state.drawCursor.p));
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+  }
+  ctx.restore();
+
+  /* подсказка масштаба */
+  if (state.view) {
+    ctx.font = '10px system-ui, sans-serif';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'top';
+    ctx.fillStyle = '#7c8aa0';
+    ctx.fillText(`свечей: ${pts.length}/${full.length} · двойной клик — сброс`, W - pad.r - 4, priceTop + 4);
   }
 
   /* последняя цена: пунктир + тег справа */
@@ -1581,7 +1759,7 @@ function renderChart() {
     ctx.fillText(fmtTick(pts[idx][0]), x, H - pad.b + 7);
   }
 
-  state.chartGeom = { pts, X, Yp, pad, W, H, priceTop, priceH, barW };
+  state.chartGeom = { pts, X, Yp, pad, W, H, priceTop, priceH, barW, iw, t0, spanT, min, max };
 
   /* ховер */
   if (hover.idx != null && hover.idx < pts.length) {
@@ -1737,6 +1915,31 @@ function buildIndicatorBar() {
     });
     bar.appendChild(b);
   }
+  /* инструменты рисования */
+  bar.appendChild(el('span', 'ind-sep'));
+  bar.appendChild(el('span', 'ind-label', 'инструменты:'));
+  const lineBtn = el('button', 'ind-btn tool-btn', '✏ Линия');
+  lineBtn.dataset.tool = 'line';
+  lineBtn.title = 'Трендовая линия: два клика по графику. Esc — выйти';
+  lineBtn.addEventListener('click', () => setDrawTool(state.drawTool === 'line' ? null : 'line'));
+  bar.appendChild(lineBtn);
+
+  const levelBtn = el('button', 'ind-btn tool-btn', '─ Уровень');
+  levelBtn.dataset.tool = 'level';
+  levelBtn.title = 'Горизонтальный уровень: один клик по графику';
+  levelBtn.addEventListener('click', () => setDrawTool(state.drawTool === 'level' ? null : 'level'));
+  bar.appendChild(levelBtn);
+
+  const clrBtn = el('button', 'ind-btn', '🗑');
+  clrBtn.title = 'Удалить все линии и уровни этого тикера';
+  clrBtn.addEventListener('click', () => {
+    if (!state.drawings) return;
+    state.drawings = { lines: [], levels: [] };
+    saveDrawings();
+    renderChart();
+  });
+  bar.appendChild(clrBtn);
+
   updateIndicatorBar();
 }
 
@@ -1800,17 +2003,134 @@ function bindEvents() {
     if (!g) return;
     const rect = canvas.getBoundingClientRect();
     const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+
+    /* сдвиг графика при зажатой кнопке (когда не рисуем) */
+    if (state.panning && state.lastChart) {
+      const full = state.lastChart.points;
+      const count = state.panning.count;
+      const shift = Math.round(-(e.clientX - state.panning.startX) * (count / g.iw));
+      let ni0 = state.panning.base0 + shift;
+      ni0 = Math.max(0, Math.min(ni0, Math.max(0, full.length - count)));
+      state.view = [ni0, ni0 + count];
+      renderChart();
+      return;
+    }
+
     let best = 0, bestD = Infinity;
     for (let i = 0; i < g.pts.length; i++) {
       const d = Math.abs(g.X(g.pts[i][0]) - mx);
       if (d < bestD) { bestD = d; best = i; }
     }
     hover.idx = best;
+    if (state.drawTool) state.drawCursor = geomToData(g, mx, my);
     renderChart();
   });
   canvas.addEventListener('mouseleave', () => {
     hover.idx = null;
+    state.drawCursor = null;
     if (state.chartGeom) renderChart();
+  });
+
+  /* зум колесом вокруг курсора */
+  canvas.addEventListener('wheel', (e) => {
+    if (!state.lastChart || !state.chartGeom) return;
+    e.preventDefault();
+    const full = state.lastChart.points;
+    if (full.length < 20) return;
+    const base = state.view || [0, full.length];
+    const count = base[1] - base[0];
+    const g = state.chartGeom;
+    const rect = canvas.getBoundingClientRect();
+    const d = geomToData(g, e.clientX - rect.left, e.clientY - rect.top);
+    let idxCursor = full.findIndex((p) => p[0] >= d.t);
+    if (idxCursor < 0) idxCursor = full.length - 1;
+    idxCursor = Math.max(base[0], Math.min(base[1] - 1, idxCursor));
+    const factor = e.deltaY > 0 ? 1.25 : 0.8;
+    let newCount = Math.round(count * factor);
+    newCount = Math.max(15, Math.min(full.length, newCount));
+    const rel = count > 0 ? (idxCursor - base[0]) / count : 0.5;
+    let ni0 = Math.round(idxCursor - rel * newCount);
+    ni0 = Math.max(0, Math.min(ni0, full.length - newCount));
+    state.view = newCount >= full.length && ni0 <= 0 ? null : [ni0, ni0 + newCount];
+    hover.idx = null;
+    renderChart();
+  }, { passive: false });
+
+  /* двойной клик — сброс масштаба */
+  canvas.addEventListener('dblclick', () => {
+    if (state.view) {
+      state.view = null;
+      hover.idx = null;
+      renderChart();
+    }
+  });
+
+  /* начало сдвига */
+  canvas.addEventListener('mousedown', (e) => {
+    if (e.button !== 0 || state.drawTool || !state.chartGeom || !state.lastChart) return;
+    const full = state.lastChart.points;
+    const base = state.view || [0, full.length];
+    state.panning = { startX: e.clientX, base0: base[0], count: Math.min(base[1] - base[0], full.length) };
+    canvas.classList.add('panning');
+  });
+  window.addEventListener('mouseup', () => {
+    if (state.panning) {
+      state.panning = null;
+      canvas.classList.remove('panning');
+    }
+  });
+
+  /* клик в режиме рисования — якорь линии / уровень */
+  canvas.addEventListener('click', (e) => {
+    if (!state.drawTool || !state.chartGeom) return;
+    const rect = canvas.getBoundingClientRect();
+    const d = geomToData(state.chartGeom, e.clientX - rect.left, e.clientY - rect.top);
+    if (state.drawTool === 'level') {
+      state.drawings.levels.push({ p: d.p });
+      saveDrawings();
+      state.drawCursor = null;
+      renderChart();
+      toast('Уровень добавлен · правый клик рядом — удалить');
+      return;
+    }
+    state.drawPts.push({ t: d.t, p: d.p });
+    if (state.drawPts.length >= 2) {
+      state.drawings.lines.push({
+        t1: state.drawPts[0].t, p1: state.drawPts[0].p,
+        t2: state.drawPts[1].t, p2: state.drawPts[1].p,
+      });
+      state.drawPts = [];
+      saveDrawings();
+      toast('Линия построена · правый клик рядом — удалить');
+    }
+    renderChart();
+  });
+
+  /* правый клик рядом с линией/уровнем — удалить */
+  canvas.addEventListener('contextmenu', (e) => {
+    const g = state.chartGeom;
+    if (!g || !state.drawings) return;
+    e.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    const px = e.clientX - rect.left;
+    const py = e.clientY - rect.top;
+    let best = null, bestD = 9;
+    state.drawings.levels.forEach((lv, i) => {
+      const d = Math.abs(g.Yp(lv.p) - py);
+      if (py >= g.priceTop && py <= g.priceTop + g.priceH && d < bestD) {
+        bestD = d;
+        best = { kind: 'levels', i };
+      }
+    });
+    state.drawings.lines.forEach((L, i) => {
+      const d = distToLine(g, L, px, py);
+      if (d < bestD) { bestD = d; best = { kind: 'lines', i }; }
+    });
+    if (!best) return;
+    state.drawings[best.kind].splice(best.i, 1);
+    saveDrawings();
+    renderChart();
   });
 
   window.addEventListener('resize', () => {
@@ -1819,7 +2139,8 @@ function bindEvents() {
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
-      if (!$('#suggestList').hidden) hideSuggest();
+      if (state.drawTool) setDrawTool(null);
+      else if (!$('#suggestList').hidden) hideSuggest();
       else if (!$('#detailPanel').hidden) closeDetail();
     }
   });

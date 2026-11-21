@@ -495,7 +495,8 @@ button.rm:hover { color: var(--red); background: rgba(239, 68, 68, 0.12); }
   overflow: hidden;
 }
 
-#detailChart { position: absolute; inset: 0; display: block; }
+#detailChart { position: absolute; inset: 0; display: block; cursor: crosshair; }
+#detailChart.panning { cursor: grabbing; }
 
 .chart-status {
   position: absolute;
