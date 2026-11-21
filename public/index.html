@@ -20,6 +20,10 @@
     <span id="connBadge" class="badge">…</span>
     <span class="muted" id="lastUpdate"></span>
     <span class="muted" id="countdown"></span>
+    <div class="alerts-wrap">
+      <button id="alertsBtn" class="btn bell-btn" title="Алерты по цене">🔔<span id="alertsBadge" class="bell-badge" hidden></span></button>
+      <div id="alertsPanel" class="alerts-panel" hidden></div>
+    </div>
     <label class="sel-label">обновление:
       <select id="intervalSelect"></select>
     </label>
@@ -91,6 +95,22 @@
   Если источник недоступен, график не строится, а тикер помечается как недоступный. Информация носит
   ознакомительный характер и не является инвестиционной рекомендацией.
 </footer>
+
+<div id="alertForm" class="alert-form" hidden>
+  <div class="alert-form-title">🔔 Алерт — <span id="alertFormSymbol"></span></div>
+  <div class="alert-form-row">
+    <input id="alertFormPrice" type="number" step="any" placeholder="Цена уровня">
+    <select id="alertFormDir">
+      <option value="above">выше</option>
+      <option value="below">ниже</option>
+    </select>
+  </div>
+  <div class="alert-form-actions">
+    <button id="alertFormOk" class="btn">Создать</button>
+    <button id="alertFormCancel" class="btn">Отмена</button>
+  </div>
+  <div class="alert-form-note muted">Проверяется при каждом обновлении котировок, пока открыта страница</div>
+</div>
 
 <div id="toasts"></div>
 

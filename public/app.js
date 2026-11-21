@@ -121,6 +121,7 @@ const LS_CHART_STYLE = 'stocks-app.chartstyle.v1';
 const LS_GROUPS = 'stocks-app.groups.v1';
 const LS_DRAWINGS = 'stocks-app.drawings.v1';
 const LS_RANGE = 'stocks-app.range.v1';
+const LS_ALERTS = 'stocks-app.alerts.v1';
 
 /* Группы списка наблюдения (в порядке отображения). */
 const GROUP_DEFS = [
@@ -202,6 +203,8 @@ const state = {
   colOrder: null,       // порядок колонок таблицы
   colHidden: null,      // Set скрытых колонок
   cutOpen: false,       // открыт ли авторазрез
+  alerts: [],           // алерты по цене: {id, symbol, level, dir, state, firedAt, priceAtFire}
+  alertsUnread: 0,      // сработавшие, не просмотренные
   view: null,           // окно графика [i0, i1] при зуме (null = всё)
   drawTool: null,       // 'line' | 'level' | null
   drawPts: [],          // якоря строящейся линии
@@ -798,6 +801,7 @@ async function refreshNow() {
     }
     state.quotes = map;
     state.online = true;
+    checkAlerts(); /* пороги алертов проверяем на каждом обновлении */
     renderWatchlist();
     $('#lastUpdate').textContent = 'обновлено ' + new Date().toLocaleTimeString('ru-RU');
     if (state.selected && state.lastChart) {
@@ -1866,6 +1870,175 @@ function hideTooltip() {
   $('#chartTooltip').hidden = true;
 }
 
+/* ================= Алерты по цене (в сессии браузера) ================= */
+
+let audioCtx = null;
+
+function beep() {
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    const t0 = audioCtx.currentTime;
+    [[880, 0], [1174.7, 0.18]].forEach(([freq, off]) => {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.0001, t0 + off);
+      gain.gain.exponentialRampToValueAtTime(0.25, t0 + off + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + off + 0.3);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(t0 + off);
+      osc.stop(t0 + off + 0.35);
+    });
+  } catch { /* звук недоступен без взаимодействия пользователя */ }
+}
+
+function saveAlerts() {
+  saveLS(LS_ALERTS, state.alerts);
+}
+
+/* проверка порогов на каждом обновлении котировок */
+function checkAlerts() {
+  let firedAny = false;
+  for (const a of state.alerts) {
+    if (a.state !== 'active') continue;
+    const q = state.quotes.get(a.symbol);
+    if (!q || q.price == null) continue;
+    const hit = a.dir === 'above' ? q.price >= a.level : q.price <= a.level;
+    if (!hit) continue;
+    a.state = 'fired';
+    a.firedAt = Date.now();
+    a.priceAtFire = q.price;
+    firedAny = true;
+    state.alertsUnread += 1;
+    toast(`🔔 ${splitSymbol(a.symbol).display} ${a.dir === 'above' ? 'поднялся выше' : 'опустился ниже'} ${numFull(a.level)} — сейчас ${priceFmt(q.price, q.currency)}`);
+  }
+  if (firedAny) {
+    saveAlerts();
+    beep();
+    renderAlertsBadge();
+    renderAlertsPanel();
+  }
+}
+
+function renderAlertsBadge() {
+  const b = $('#alertsBadge');
+  b.hidden = state.alertsUnread <= 0;
+  b.textContent = state.alertsUnread > 99 ? '99+' : String(state.alertsUnread);
+}
+
+function renderAlertsPanel() {
+  const panel = $('#alertsPanel');
+  if (panel.hidden) return;
+  panel.textContent = '';
+  if (!state.alerts.length) {
+    panel.appendChild(el('div', 'alerts-empty',
+      'Алертов нет. ПКМ по графику — быстрый алерт по цене, или кнопка 🔔 на карточке тикера.'));
+    return;
+  }
+  /* активные сверху, свежие сработавшие — выше старых */
+  const sorted = state.alerts.slice().sort((a, b) =>
+    ((a.state === 'fired' ? 1 : 0) - (b.state === 'fired' ? 1 : 0)) || (b.id - a.id));
+  for (const a of sorted) {
+    const row = el('div', 'alert-row' + (a.state === 'fired' ? ' fired' : ''));
+    const sym = el('span', 'alert-sym', splitSymbol(a.symbol).display);
+    sym.title = 'Открыть график';
+    sym.addEventListener('click', () => openDetail(a.symbol));
+    row.appendChild(sym);
+    row.appendChild(el('span', 'alert-cond', (a.dir === 'above' ? '↑ ' : '↓ ') + numFull(a.level)));
+    row.appendChild(el('span', 'alert-status',
+      a.state === 'fired'
+        ? `сработал ${new Date(a.firedAt).toLocaleTimeString('ru-RU')} (${numFull(a.priceAtFire)})`
+        : 'активен'));
+    if (a.state === 'fired') {
+      const re = el('button', 'alert-x', '↻');
+      re.title = 'Перевзвести алерт';
+      re.addEventListener('click', () => {
+        a.state = 'active';
+        a.firedAt = null;
+        a.priceAtFire = null;
+        saveAlerts();
+        renderAlertsPanel();
+      });
+      row.appendChild(re);
+    }
+    const x = el('button', 'alert-x', '✕');
+    x.title = 'Удалить алерт';
+    x.addEventListener('click', () => {
+      state.alerts = state.alerts.filter((t) => t !== a);
+      saveAlerts();
+      renderAlertsPanel();
+    });
+    row.appendChild(x);
+    panel.appendChild(row);
+  }
+  const clr = el('button', 'btn small alerts-clear', 'Очистить сработавшие');
+  clr.addEventListener('click', () => {
+    state.alerts = state.alerts.filter((a) => a.state === 'active');
+    saveAlerts();
+    renderAlertsPanel();
+  });
+  panel.appendChild(clr);
+}
+
+function toggleAlertsPanel(show) {
+  const panel = $('#alertsPanel');
+  if (show == null) show = panel.hidden;
+  if (show) {
+    state.alertsUnread = 0;
+    renderAlertsBadge();
+  }
+  panel.hidden = !show;
+  renderAlertsPanel();
+}
+
+/* форма создания алерта (ПКМ по графику подставляет цену под курсором) */
+function openAlertForm(symbol, level, x, y) {
+  if (!symbol) return;
+  const form = $('#alertForm');
+  $('#alertFormSymbol').textContent = splitSymbol(symbol).display;
+  const q = state.quotes.get(symbol);
+  const cur = (q && q.price != null) ? q.price : (state.lastChart ? state.lastChart.price : null);
+  const priceEl = $('#alertFormPrice');
+  priceEl.value = level != null ? level : (cur != null ? cur : '');
+  $('#alertFormDir').value = (level != null && cur != null && level >= cur) ? 'above' : 'below';
+  form.hidden = false;
+  const fw = form.offsetWidth || 280;
+  const fh = form.offsetHeight || 170;
+  let left = (x != null ? x : window.innerWidth / 2 - fw / 2);
+  let top = (y != null ? y : window.innerHeight / 2 - fh / 2);
+  left = Math.min(Math.max(8, left), Math.max(8, window.innerWidth - fw - 8));
+  top = Math.min(Math.max(8, top), Math.max(8, window.innerHeight - fh - 8));
+  form.style.left = left + 'px';
+  form.style.top = top + 'px';
+  priceEl.focus();
+  priceEl.select();
+}
+
+function closeAlertForm() {
+  $('#alertForm').hidden = true;
+}
+
+function submitAlertForm() {
+  if (!state.selected) return;
+  const v = parseFloat(String($('#alertFormPrice').value).replace(',', '.'));
+  if (!Number.isFinite(v)) { toast('Укажите цену уровня'); return; }
+  const dir = $('#alertFormDir').value === 'above' ? 'above' : 'below';
+  state.alerts.push({
+    id: Date.now() + Math.floor(Math.random() * 1000),
+    symbol: state.selected,
+    level: v,
+    dir,
+    state: 'active',
+    firedAt: null,
+    priceAtFire: null,
+  });
+  saveAlerts();
+  closeAlertForm();
+  toast(`🔔 Алерт создан: ${splitSymbol(state.selected).display} ${dir === 'above' ? 'выше' : 'ниже'} ${numFull(v)}`);
+}
+
 /* ================= Прочий UI ================= */
 
 function toast(msg) {
@@ -1987,6 +2160,17 @@ function buildIndicatorBar() {
   measureBtn.addEventListener('click', () => setDrawTool(state.drawTool === 'measure' ? null : 'measure'));
   bar.appendChild(measureBtn);
 
+  const alertBtn = el('button', 'ind-btn', '🔔');
+  alertBtn.title = 'Алерты по цене этого тикера';
+  alertBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const q = state.quotes.get(state.selected);
+    const price = (q && q.price != null) ? q.price : (state.lastChart ? state.lastChart.price : null);
+    const r = alertBtn.getBoundingClientRect();
+    openAlertForm(state.selected, price, r.left - 130, r.bottom + 6);
+  });
+  bar.appendChild(alertBtn);
+
   updateIndicatorBar();
 }
 
@@ -2032,8 +2216,21 @@ function bindEvents() {
     e.stopPropagation();
     toggleColsPanel();
   });
+  $('#alertsBtn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleAlertsPanel();
+  });
+  $('#alertFormOk').addEventListener('click', submitAlertForm);
+  $('#alertFormCancel').addEventListener('click', closeAlertForm);
+  $('#alertFormPrice').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') submitAlertForm();
+  });
   document.addEventListener('click', (e) => {
-    if (e.target && e.target.closest && !e.target.closest('.cols-wrap')) toggleColsPanel(false);
+    if (e.target && e.target.closest) {
+      if (!e.target.closest('.cols-wrap')) toggleColsPanel(false);
+      if (!e.target.closest('.alerts-wrap')) toggleAlertsPanel(false);
+      if (!e.target.closest('#alertForm')) closeAlertForm();
+    }
   });
 
   $('#intervalSelect').addEventListener('change', (e) => {
@@ -2180,7 +2377,12 @@ function bindEvents() {
       const d = distToLine(g, L, px, py);
       if (d < bestD) { bestD = d; best = { kind: 'lines', i }; }
     });
-    if (!best) return;
+    if (!best) {
+      /* ПКМ по пустому месту графика — быстрый алерт по этой цене */
+      const d = geomToData(g, px, py);
+      openAlertForm(state.selected, d.p, e.clientX, e.clientY);
+      return;
+    }
     state.drawings[best.kind].splice(best.i, 1);
     saveDrawings();
     renderChart();
@@ -2192,7 +2394,8 @@ function bindEvents() {
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
-      if (state.drawTool) setDrawTool(null);
+      if (!$('#alertForm').hidden) closeAlertForm();
+      else if (state.drawTool) setDrawTool(null);
       else if (!$('#suggestList').hidden) hideSuggest();
       else if (!$('#detailPanel').hidden) closeDetail();
     }
@@ -2224,6 +2427,13 @@ function init() {
 
   const savedStyle = loadLS(LS_CHART_STYLE, 'candles');
   state.chartStyle = savedStyle === 'line' || savedStyle === 'candles' ? savedStyle : 'candles';
+
+  const savedAlerts = loadLS(LS_ALERTS, []);
+  state.alerts = Array.isArray(savedAlerts)
+    ? savedAlerts.filter((a) => a && a.symbol && typeof a.level === 'number')
+    : [];
+  state.alertsUnread = state.alerts.filter((a) => a.state === 'fired').length;
+  renderAlertsBadge();
 
   let overrides = loadLS(LS_GROUPS, {});
   state.groupOverrides = (overrides && typeof overrides === 'object' && !Array.isArray(overrides)) ? overrides : {};
