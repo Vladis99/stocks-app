@@ -144,7 +144,7 @@ const COLUMNS = [
   { key: 'pct', label: 'Изм. %', num: true },
   { key: 'hourPct', label: 'Час %', num: true },
   { key: 'range', label: 'Диапазон', num: true },
-  { key: 'sparkDay', label: 'Сессия' },
+  { key: 'spark4h', label: '4Ч' },
   { key: 'sparkHour', label: 'Час' },
   { key: 'rm', label: '', fixed: true },
 ];
@@ -445,7 +445,7 @@ function renderTableHead() {
   for (const col of visibleColumns()) {
     const th = el('th', col.num ? 'num' : '', col.label);
     th.dataset.col = col.key;
-    if (col.key === 'sparkDay') th.title = 'Мини-график торговой сессии';
+    if (col.key === 'spark4h') th.title = 'Мини-график: движение за последние 4 часа';
     if (col.key === 'sparkHour') th.title = 'Движение за последний час';
     if (!col.fixed) {
       th.title = (th.title ? th.title + ' — ' : '') + 'перетащите, чтобы изменить порядок';
@@ -628,7 +628,7 @@ function cellFor(col, symbol, q, parts) {
       const text = !q ? '…' : (q.notFound ? 'Тикер не найден' : 'Источник недоступен');
       return el('td', 'col-name muted', text);
     }
-    if (key === 'sparkDay' || key === 'sparkHour') return el('td', 'col-spark');
+    if (key === 'spark4h' || key === 'sparkHour') return el('td', 'col-spark');
     return el('td', 'num muted', '—');
   }
 
@@ -672,12 +672,15 @@ function cellFor(col, symbol, q, parts) {
         : '—';
       return el('td', 'num', range);
     }
-    case 'sparkDay': {
+    case 'spark4h': {
+      const up4 = (q.spark4h && q.spark4h.length >= 2)
+        ? q.spark4h[q.spark4h.length - 1][1] >= q.spark4h[0][1]
+        : up;
       const td = el('td', 'col-spark');
       const cv = el('canvas');
-      cv.title = 'Динамика торговой сессии';
+      cv.title = 'Движение за последние 4 часа';
       td.appendChild(cv);
-      drawSpark(cv, q.spark, up);
+      drawSpark(cv, q.spark4h, up4);
       return td;
     }
     case 'sparkHour': {

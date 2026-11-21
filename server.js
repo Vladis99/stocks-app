@@ -291,6 +291,7 @@ async function yahooQuote(ticker) {
     volume: meta.regularMarketVolume != null ? meta.regularMarketVolume : null,
     marketTime: meta.regularMarketTime ? meta.regularMarketTime * 1000 : Date.now(),
     spark: downsample(points, 60),
+    spark4h: sparkTail(points, 4 * 3600_000, 24),
     sparkHour: hourTail(points),
   };
   yahooQuoteCache.set(ticker, { at: Date.now(), data });
@@ -569,6 +570,7 @@ async function moexQuote(ticker) {
     volume,
     marketTime: md.SYSTIME ? parseMoexTime(md.SYSTIME) : Date.now(),
     spark: downsample(dayRaw, 60),
+    spark4h: sparkTail(dayRaw, 4 * 3600_000, 24),
     sparkHour: hourTail(dayRaw),
   };
 }
@@ -739,11 +741,13 @@ async function mxContinuousQuote() {
   const changePercent = change != null && previousClose ? round2((change / previousClose) * 100) : null;
 
   let spark = [];
+  let spark4h = [];
   let sparkHour = [];
   try {
     const dayPts = await issCandlesWindows(
       `${FORTS_BASE}/securities/${front.secid}/candles.json`, '10', lastTradingDay(), new Date(), 100);
     spark = downsample(dayPts, 60);
+    spark4h = sparkTail(dayPts, 4 * 3600_000, 24);
     sparkHour = hourTail(dayPts);
   } catch { /* спарки опциональны */ }
 
@@ -765,6 +769,7 @@ async function mxContinuousQuote() {
     volume: numOrNull(md.VOLTODAY),
     marketTime: md.SYSTIME ? parseMoexTime(md.SYSTIME) : Date.now(),
     spark,
+    spark4h,
     sparkHour,
   };
 }
@@ -939,6 +944,7 @@ async function spbQuoteFull(ticker) {
   if (base.price != null) {
     base.spark = await spbFallbackSpark(ticker, base.kind).catch(() => base.spark);
     base.sparkHour = await spbFallbackSparkHour(ticker, base.kind).catch(() => []);
+    base.spark4h = await spbFallbackSpark4h(ticker, base.kind).catch(() => []);
     return base;
   }
   try {
@@ -981,6 +987,12 @@ async function spbFallbackSparkHour(ticker, kind) {
   return q.sparkHour || [];
 }
 
+async function spbFallbackSpark4h(ticker, kind) {
+  if (kind === 'rus') return sparkTail(await moexSpark(ticker), 4 * 3600_000, 24);
+  const q = await yahooQuote(ticker);
+  return q.spark4h || [];
+}
+
 /** История для СПБ-тикера: рос. бумаги — свечи МосБиржи, иностранные — Yahoo. */
 async function spbHistory(ticker, range) {
   ticker = String(ticker).toUpperCase();
@@ -1018,13 +1030,20 @@ async function spbSearch(q) {
   return out;
 }
 
-/** Последний час движения (для мини-графика «Час» в списке). */
-function hourTail(points) {
+/** Хвост свечей за окно (для мини-графиков «4Ч»/«Час» в списке):
+ *  свечи за последние windowMs; если их меньше двух — последние
+ *  fallbackCount свечей сессии. */
+function sparkTail(points, windowMs, fallbackCount) {
   if (!points || points.length < 2) return points || [];
   const lastTs = points[points.length - 1][0];
-  const tail = points.filter((p) => p[0] >= lastTs - 3600_000);
+  const tail = points.filter((p) => p[0] >= lastTs - windowMs);
   if (tail.length >= 2) return tail;
-  return points.slice(-Math.min(6, points.length));
+  return points.slice(-Math.min(fallbackCount, points.length));
+}
+
+/** Последний час движения (для мини-графика «Час» в списке). */
+function hourTail(points) {
+  return sparkTail(points, 3600_000, 6);
 }
 
 /* ================================================================
