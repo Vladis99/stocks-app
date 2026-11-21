@@ -131,6 +131,23 @@ const GROUP_DEFS = [
   { key: 'other', label: 'Прочее' },
 ];
 
+/* Колонки списка наблюдения: порядок — перетаскиванием заголовков,
+   видимость — меню «Колонки»; выбор сохраняется. */
+const LS_COLS = 'stocks-app.columns.v1';
+const COLUMNS = [
+  { key: 'symbol', label: 'Тикер', fixed: true },
+  { key: 'name', label: 'Название' },
+  { key: 'price', label: 'Цена', num: true },
+  { key: 'change', label: 'Изм.', num: true },
+  { key: 'pct', label: 'Изм. %', num: true },
+  { key: 'range', label: 'Диапазон', num: true },
+  { key: 'sparkDay', label: 'Сессия' },
+  { key: 'sparkHour', label: 'Час' },
+  { key: 'rm', label: '', fixed: true },
+];
+/* «Диапазон» скрыт по умолчанию (компактность); включается в меню «Колонки» */
+const DEFAULT_HIDDEN = ['range'];
+
 const INTERVALS = [
   { v: 5, label: '5 сек' },
   { v: 15, label: '15 сек' },
@@ -179,6 +196,8 @@ const state = {
   chartGeom: null,       // геометрия отрисовки для ховера
   indicators: { volume: true, rsi: true, macd: true, ema: true },
   groupOverrides: {},   // symbol -> категория, заданная вручную перетаскиванием
+  colOrder: null,       // порядок колонок таблицы
+  colHidden: null,      // Set скрытых колонок
   timerId: null,
   nextTickAt: 0,
   searchSeq: 0,
@@ -186,6 +205,7 @@ const state = {
 
 const hover = { idx: null };
 const drag = { symbol: null };
+const colDrag = { key: null };
 
 /* ================= Индикаторы ================= */
 
@@ -376,6 +396,136 @@ function clearDropHints() {
     .forEach((n) => n.classList.remove('drop-above', 'drop-below', 'drop-into'));
 }
 
+/* ---------- Колонки: порядок и видимость ---------- */
+
+function saveCols() {
+  saveLS(LS_COLS, { order: state.colOrder, hidden: [...state.colHidden] });
+}
+
+function initColumns() {
+  const valid = COLUMNS.map((c) => c.key);
+  const saved = loadLS(LS_COLS, null);
+  let order = (saved && Array.isArray(saved.order)) ? saved.order.filter((k) => valid.includes(k)) : valid.slice();
+  for (const k of valid) if (!order.includes(k)) order.push(k);
+  state.colOrder = order;
+  let hidden = (saved && Array.isArray(saved.hidden)) ? saved.hidden.filter((k) => valid.includes(k)) : DEFAULT_HIDDEN.slice();
+  hidden = hidden.filter((k) => !(COLUMNS.find((c) => c.key === k) || {}).fixed);
+  state.colHidden = new Set(hidden);
+}
+
+function visibleColumns() {
+  const byKey = new Map(COLUMNS.map((c) => [c.key, c]));
+  return state.colOrder
+    .map((k) => byKey.get(k))
+    .filter((c) => c && (!state.colHidden.has(c.key) || c.fixed));
+}
+
+function renderTableHead() {
+  const tr = $('#watchHead');
+  tr.textContent = '';
+  for (const col of visibleColumns()) {
+    const th = el('th', col.num ? 'num' : '', col.label);
+    th.dataset.col = col.key;
+    if (col.key === 'sparkDay') th.title = 'Мини-график торговой сессии';
+    if (col.key === 'sparkHour') th.title = 'Движение за последний час';
+    if (!col.fixed) {
+      th.title = (th.title ? th.title + ' — ' : '') + 'перетащите, чтобы изменить порядок';
+      th.draggable = true;
+      bindHeaderDnD(th, col.key);
+    }
+    tr.appendChild(th);
+  }
+}
+
+function bindHeaderDnD(th, key) {
+  th.addEventListener('dragstart', (e) => {
+    colDrag.key = key;
+    th.classList.add('dragging');
+    e.dataTransfer.effectAllowed = 'move';
+    try { e.dataTransfer.setData('text/plain', key); } catch { /* ignore */ }
+  });
+  th.addEventListener('dragend', () => {
+    th.classList.remove('dragging');
+    $$('#watchHead .drop-left, #watchHead .drop-right')
+      .forEach((n) => n.classList.remove('drop-left', 'drop-right'));
+    colDrag.key = null;
+  });
+  th.addEventListener('dragover', (e) => {
+    if (!colDrag.key || colDrag.key === key) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    const rect = th.getBoundingClientRect();
+    const before = e.clientX < rect.left + rect.width / 2;
+    th.classList.toggle('drop-left', before);
+    th.classList.toggle('drop-right', !before);
+  });
+  th.addEventListener('dragleave', () => th.classList.remove('drop-left', 'drop-right'));
+  th.addEventListener('drop', (e) => {
+    e.preventDefault();
+    th.classList.remove('drop-left', 'drop-right');
+    const src = colDrag.key;
+    if (!src || src === key) { colDrag.key = null; return; }
+    const rect = th.getBoundingClientRect();
+    const before = e.clientX < rect.left + rect.width / 2;
+    colDrag.key = null;
+    moveColumn(src, key, before);
+  });
+}
+
+function moveColumn(src, target, before) {
+  const from = state.colOrder.indexOf(src);
+  if (from === -1) return;
+  state.colOrder.splice(from, 1);
+  const to = state.colOrder.indexOf(target);
+  if (to === -1) state.colOrder.push(src);
+  else if (before) state.colOrder.splice(to, 0, src);
+  else state.colOrder.splice(to + 1, 0, src);
+  saveCols();
+  renderTableHead();
+  renderWatchlist();
+}
+
+function buildColsPanel() {
+  const panel = $('#colsPanel');
+  panel.textContent = '';
+  for (const col of COLUMNS) {
+    if (col.fixed) continue;
+    const row = el('label', 'cols-row');
+    const cb = el('input');
+    cb.type = 'checkbox';
+    cb.checked = !state.colHidden.has(col.key);
+    cb.addEventListener('change', () => {
+      if (cb.checked) state.colHidden.delete(col.key);
+      else state.colHidden.add(col.key);
+      saveCols();
+      renderTableHead();
+      renderWatchlist();
+    });
+    row.appendChild(cb);
+    row.appendChild(el('span', null, col.label));
+    panel.appendChild(row);
+  }
+  const reset = el('button', 'btn small', 'Сбросить');
+  reset.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    state.colOrder = COLUMNS.map((c) => c.key);
+    state.colHidden = new Set(DEFAULT_HIDDEN.slice());
+    saveCols();
+    buildColsPanel();
+    renderTableHead();
+    renderWatchlist();
+  });
+  panel.appendChild(reset);
+}
+
+function toggleColsPanel(show) {
+  const panel = $('#colsPanel');
+  if (show == null) show = panel.hidden;
+  if (show) buildColsPanel();
+  panel.hidden = !show;
+}
+
 /* ================= Список наблюдения ================= */
 
 function renderWatchlist() {
@@ -402,7 +552,7 @@ function renderWatchlist() {
 function buildGroupHead(g, count) {
   const tr = el('tr', 'group-head');
   const td = el('td');
-  td.colSpan = 9;
+  td.colSpan = visibleColumns().length;
   td.appendChild(el('span', 'group-title', g.label));
   td.appendChild(el('span', 'group-count', String(count)));
   tr.appendChild(td);
@@ -423,85 +573,101 @@ function buildGroupHead(g, count) {
   return tr;
 }
 
+/* Ячейка строки по ключу колонки. */
+function cellFor(col, symbol, q, parts) {
+  const key = col.key;
+
+  /* удаление — для любых состояний строки */
+  if (key === 'rm') {
+    const td = el('td', 'col-rm');
+    const rm = el('button', 'rm', '✕');
+    rm.title = 'Удалить из списка';
+    rm.addEventListener('click', (e) => { e.stopPropagation(); removeSymbol(symbol); });
+    td.appendChild(rm);
+    return td;
+  }
+
+  /* строка ещё грузится / тикер не найден / источник недоступен */
+  if (!q || q.notFound || q.unavailable) {
+    if (key === 'symbol') {
+      const td = el('td', 'col-symbol');
+      td.appendChild(el('span', 'sym', parts.display));
+      if (parts.source) td.appendChild(el('span', 'tag src-' + parts.source.toLowerCase(), parts.source));
+      return td;
+    }
+    if (key === 'name') {
+      const text = !q ? '…' : (q.notFound ? 'Тикер не найден' : 'Источник недоступен');
+      return el('td', 'col-name muted', text);
+    }
+    if (key === 'sparkDay' || key === 'sparkHour') return el('td', 'col-spark');
+    return el('td', 'num muted', '—');
+  }
+
+  /* загруженная строка */
+  const up = (q.change != null ? q.change : 0) >= 0;
+  switch (key) {
+    case 'symbol': {
+      const td = el('td', 'col-symbol');
+      td.appendChild(el('span', 'sym', parts.display));
+      if (parts.source) td.appendChild(el('span', 'tag src-' + parts.source.toLowerCase(), parts.source));
+      return td;
+    }
+    case 'name':
+      return el('td', 'col-name', q.name || '');
+    case 'price': {
+      const td = el('td', 'num price', q.price != null ? priceFmt(q.price, q.currency) : '—');
+      const prev = state.lastPrices.get(symbol);
+      if (prev != null && q.price != null && prev !== q.price) {
+        td.classList.add(q.price > prev ? 'flash-up' : 'flash-down');
+      }
+      return td;
+    }
+    case 'change':
+      return el('td', 'num ' + (up ? 'up' : 'down'), signedFmt(q.change, q.currency));
+    case 'pct': {
+      const td = el('td', 'num');
+      td.appendChild(el('span', 'pill ' + (up ? 'up' : 'down'), pctFmt(q.changePercent)));
+      return td;
+    }
+    case 'range': {
+      const range = q.dayLow != null && q.dayHigh != null
+        ? `${priceFmt(q.dayLow, q.currency)} — ${priceFmt(q.dayHigh, q.currency)}`
+        : '—';
+      return el('td', 'num', range);
+    }
+    case 'sparkDay': {
+      const td = el('td', 'col-spark');
+      const cv = el('canvas');
+      cv.title = 'Динамика торговой сессии';
+      td.appendChild(cv);
+      drawSpark(cv, q.spark, up);
+      return td;
+    }
+    case 'sparkHour': {
+      const hourUp = (q.sparkHour && q.sparkHour.length >= 2)
+        ? q.sparkHour[q.sparkHour.length - 1][1] >= q.sparkHour[0][1]
+        : up;
+      const td = el('td', 'col-spark');
+      const cv = el('canvas');
+      cv.title = 'Движение за последний час';
+      td.appendChild(cv);
+      drawSpark(cv, q.sparkHour, hourUp);
+      return td;
+    }
+    default:
+      return el('td', null, '');
+  }
+}
+
 function buildRow(symbol, q) {
   const tr = el('tr', 'row');
   const parts = splitSymbol(symbol);
   tr.dataset.symbol = symbol;
 
-  const tdSym = el('td', 'col-symbol');
-  tdSym.appendChild(el('span', 'sym', parts.display));
-  if (parts.source) tdSym.appendChild(el('span', 'tag src-' + parts.source.toLowerCase(), parts.source));
-  tr.appendChild(tdSym);
-
-  if (!q) {
-    tr.appendChild(el('td', 'col-name muted', '…'));
-    tr.appendChild(el('td', 'num muted', '…'));
-    tr.appendChild(el('td', 'num muted', '—'));
-    tr.appendChild(el('td', 'num muted', '—'));
-    tr.appendChild(el('td', 'num muted', '—'));
-    tr.appendChild(el('td', 'col-spark'));
-    tr.appendChild(el('td', 'col-spark'));
-  } else if (q.notFound) {
-    tr.classList.add('row-error');
-    tr.appendChild(el('td', 'col-name muted', 'Тикер не найден'));
-    tr.appendChild(el('td', 'num muted', '—'));
-    tr.appendChild(el('td', 'num muted', '—'));
-    tr.appendChild(el('td', 'num muted', '—'));
-    tr.appendChild(el('td', 'num muted', '—'));
-    tr.appendChild(el('td', 'col-spark'));
-    tr.appendChild(el('td', 'col-spark'));
-  } else if (q.unavailable) {
-    tr.classList.add('row-error');
-    tr.appendChild(el('td', 'col-name muted', 'Источник недоступен'));
-    tr.appendChild(el('td', 'num muted', '—'));
-    tr.appendChild(el('td', 'num muted', '—'));
-    tr.appendChild(el('td', 'num muted', '—'));
-    tr.appendChild(el('td', 'num muted', '—'));
-    tr.appendChild(el('td', 'col-spark'));
-    tr.appendChild(el('td', 'col-spark'));
-  } else {
-    const up = (q.change != null ? q.change : 0) >= 0;
-    tr.appendChild(el('td', 'col-name', q.name || ''));
-
-    const tdPrice = el('td', 'num price', q.price != null ? priceFmt(q.price, q.currency) : '—');
-    const prev = state.lastPrices.get(symbol);
-    if (prev != null && q.price != null && prev !== q.price) {
-      tdPrice.classList.add(q.price > prev ? 'flash-up' : 'flash-down');
-    }
-    tr.appendChild(tdPrice);
-
-    tr.appendChild(el('td', 'num ' + (up ? 'up' : 'down'), signedFmt(q.change, q.currency)));
-
-    const tdPct = el('td', 'num');
-    tdPct.appendChild(el('span', 'pill ' + (up ? 'up' : 'down'), pctFmt(q.changePercent)));
-    tr.appendChild(tdPct);
-
-    const range = q.dayLow != null && q.dayHigh != null
-      ? `${priceFmt(q.dayLow, q.currency)} — ${priceFmt(q.dayHigh, q.currency)}`
-      : '—';
-    tr.appendChild(el('td', 'num', range));
-
-    const tdSpark = el('td', 'col-spark');
-    const cv = el('canvas');
-    cv.title = 'Динамика за торговую сессию';
-    tdSpark.appendChild(cv);
-    drawSpark(cv, q.spark, up);
-    tr.appendChild(tdSpark);
-
-    const tdSpark1h = el('td', 'col-spark');
-    const cv1h = el('canvas');
-    cv1h.title = 'Часовые свечи (~20 дней)';
-    tdSpark1h.appendChild(cv1h);
-    drawSpark(cv1h, q.spark1h, up);
-    tr.appendChild(tdSpark1h);
+  if (q && (q.notFound || q.unavailable)) tr.classList.add('row-error');
+  for (const col of visibleColumns()) {
+    tr.appendChild(cellFor(col, symbol, q, parts));
   }
-
-  const tdRm = el('td', 'col-rm');
-  const rm = el('button', 'rm', '✕');
-  rm.title = 'Удалить из списка';
-  rm.addEventListener('click', (e) => { e.stopPropagation(); removeSymbol(symbol); });
-  tdRm.appendChild(rm);
-  tr.appendChild(tdRm);
 
   tr.addEventListener('click', () => {
     if (!(q && q.notFound)) openDetail(symbol);
@@ -1444,6 +1610,14 @@ function bindEvents() {
 
   $('#refreshBtn').addEventListener('click', () => refreshNow());
 
+  $('#colsBtn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleColsPanel();
+  });
+  document.addEventListener('click', (e) => {
+    if (e.target && e.target.closest && !e.target.closest('.cols-wrap')) toggleColsPanel(false);
+  });
+
   $('#intervalSelect').addEventListener('change', (e) => {
     state.intervalSec = Number(e.target.value);
     saveLS(LS_INTERVAL, state.intervalSec);
@@ -1512,6 +1686,8 @@ function init() {
   buildRangeBar();
   buildIndicatorBar();
   buildChips();
+  initColumns();
+  renderTableHead();
   bindEvents();
   renderWatchlist();
   refreshNow();

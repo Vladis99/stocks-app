@@ -124,7 +124,7 @@ main.with-detail { max-width: 1560px; }
 
 @media (min-width: 1080px) {
   main.with-detail {
-    grid-template-columns: minmax(520px, 700px) 1fr;
+    grid-template-columns: minmax(560px, 820px) 1fr;
     align-items: start;
   }
   main.with-detail .detail {
@@ -133,12 +133,6 @@ main.with-detail { max-width: 1560px; }
     max-height: calc(100vh - 90px);
     overflow-y: auto;
   }
-  /* компактный список: прячем абсолютное изменение и дневной диапазон */
-  main.with-detail .watch th:nth-child(4),
-  main.with-detail .watch td:nth-child(4),
-  main.with-detail .watch th:nth-child(6),
-  main.with-detail .watch td:nth-child(6) { display: none; }
-  main.with-detail .col-name { max-width: 130px; }
 }
 
 .card {
@@ -281,6 +275,50 @@ tr.dragging td { background: rgba(79, 140, 255, 0.05) !important; }
 tr.drop-above td { box-shadow: inset 0 2px 0 var(--accent); }
 tr.drop-below td { box-shadow: inset 0 -2px 0 var(--accent); }
 tr.group-head.drop-into td { box-shadow: inset 0 2px 0 var(--accent); }
+
+/* ---------- Перетаскивание колонок ---------- */
+
+table.watch th[draggable="true"] { cursor: grab; }
+table.watch th.dragging { opacity: 0.5; }
+table.watch th.drop-left { box-shadow: inset 2px 0 0 var(--accent); }
+table.watch th.drop-right { box-shadow: inset -2px 0 0 var(--accent); }
+
+/* ---------- Меню «Колонки» ---------- */
+
+.cols-wrap { position: relative; }
+
+.cols-panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 70;
+  min-width: 210px;
+  background: #0e1728;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.5);
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cols-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--text);
+  white-space: nowrap;
+}
+.cols-row:hover { background: #16233c; }
+.cols-row input { accent-color: var(--accent); }
+
+.cols-panel .btn { margin-top: 8px; }
+.btn.small { padding: 5px 10px; font-size: 12px; }
 
 tr.row-error { cursor: default; opacity: 0.65; }
 
@@ -564,9 +602,6 @@ button.rm:hover { color: var(--red); background: rgba(239, 68, 68, 0.12); }
 
 @media (max-width: 760px) {
   .brand-sub { display: none; }
-  .watch th:nth-child(2), .watch td:nth-child(2),
-  .watch th:nth-child(6), .watch td:nth-child(6),
-  .watch th:nth-child(7), .watch td:nth-child(7) { display: none; }
   .detail-title h2 { font-size: 17px; }
   #detailPrice { font-size: 21px; }
 }

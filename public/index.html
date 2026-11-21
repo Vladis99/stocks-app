@@ -35,21 +35,15 @@
         <input id="symbolInput" placeholder="Тикер: AAPL, MOEX:SBER, SPB:AAPL, ^GSPC…" autocomplete="off" spellcheck="false">
         <ul id="suggestList" class="suggest" hidden></ul>
       </div>
+      <div class="cols-wrap">
+        <button id="colsBtn" class="btn" title="Порядок и видимость колонок">Колонки</button>
+        <div id="colsPanel" class="cols-panel" hidden></div>
+      </div>
     </div>
     <div class="table-wrap">
       <table class="watch">
         <thead>
-          <tr>
-            <th>Тикер</th>
-            <th>Название</th>
-            <th class="num">Цена</th>
-            <th class="num">Изм.</th>
-            <th class="num">Изм. %</th>
-            <th class="num">Дн. диапазон</th>
-            <th></th>
-            <th>1Ч</th>
-            <th></th>
-          </tr>
+          <tr id="watchHead"></tr>
         </thead>
         <tbody id="watchBody"></tbody>
       </table>

@@ -291,6 +291,7 @@ async function yahooQuote(ticker) {
     volume: meta.regularMarketVolume != null ? meta.regularMarketVolume : null,
     marketTime: meta.regularMarketTime ? meta.regularMarketTime * 1000 : Date.now(),
     spark: downsample(points, 60),
+    sparkHour: hourTail(points),
   };
   yahooQuoteCache.set(ticker, { at: Date.now(), data });
   return data;
@@ -497,6 +498,7 @@ async function moexCandles(ticker, range) {
   return [];
 }
 
+/** Свечи текущей сессии (сырые, 10-минутки) — кэш 60 с. */
 async function moexSpark(ticker) {
   const cached = moexSparkCache.get(ticker);
   if (cached && Date.now() - cached.at < MOEX_SPARK_TTL) return cached.points;
@@ -548,7 +550,7 @@ async function moexQuote(ticker) {
   }
   if (price == null) throw notFoundErr('МосБиржа не вернула цену');
 
-  const spark = await moexSpark(ticker).catch(() => []);
+  const dayRaw = await moexSpark(ticker).catch(() => []);
   return {
     source: 'MOEX',
     notFound: false,
@@ -566,7 +568,8 @@ async function moexQuote(ticker) {
     dayLow,
     volume,
     marketTime: md.SYSTIME ? parseMoexTime(md.SYSTIME) : Date.now(),
-    spark,
+    spark: downsample(dayRaw, 60),
+    sparkHour: hourTail(dayRaw),
   };
 }
 
@@ -728,6 +731,7 @@ async function spbQuoteFull(ticker) {
   const base = await spbQuote(ticker);
   if (base.price != null) {
     base.spark = await spbFallbackSpark(ticker, base.kind).catch(() => base.spark);
+    base.sparkHour = await spbFallbackSparkHour(ticker, base.kind).catch(() => []);
     return base;
   }
   try {
@@ -759,9 +763,15 @@ async function spbQuoteFull(ticker) {
 }
 
 async function spbFallbackSpark(ticker, kind) {
-  if (kind === 'rus') return moexSpark(ticker);
+  if (kind === 'rus') return downsample(await moexSpark(ticker), 60);
   const q = await yahooQuote(ticker);
   return q.spark;
+}
+
+async function spbFallbackSparkHour(ticker, kind) {
+  if (kind === 'rus') return hourTail(await moexSpark(ticker));
+  const q = await yahooQuote(ticker);
+  return q.sparkHour || [];
 }
 
 /** История для СПБ-тикера: рос. бумаги — свечи МосБиржи, иностранные — Yahoo. */
@@ -801,47 +811,20 @@ async function spbSearch(q) {
   return out;
 }
 
-/* ---------- мини-график «часовик» для списка наблюдения ---------- */
-
-const SPARK_1H_TTL = 300_000; /* 5 минут — часовые свечи меняются медленно */
-const spark1hCache = new Map();
-
-async function moexSpark1h(ticker) {
-  const t = String(ticker).toUpperCase();
-  const cached = spark1hCache.get('MOEX:' + t);
-  if (cached && Date.now() - cached.at < SPARK_1H_TTL) return cached.points;
-  const points = downsample(await moexCandles(t, '1h'), 50);
-  spark1hCache.set('MOEX:' + t, { at: Date.now(), points });
-  return points;
-}
-
-async function yahooSpark1h(ticker) {
-  const t = String(ticker).toUpperCase();
-  const cached = spark1hCache.get('YF:' + t);
-  if (cached && Date.now() - cached.at < SPARK_1H_TTL) return cached.points;
-  const { points } = parseYfChart(await getJSON(yfChartUrl(t, '1mo', '1h')));
-  const out = downsample(points, 50);
-  spark1hCache.set('YF:' + t, { at: Date.now(), points: out });
-  return out;
-}
-
-/** Часовые точки для мини-графика — по источнику тикера. */
-async function spark1hFor(q) {
-  const ticker = parseSymbol(q.symbol).ticker;
-  if (q.source === 'MOEX') return moexSpark1h(ticker);
-  if (q.source === 'SPB') {
-    if (q.priceSource === 'MOEX') return moexSpark1h(ticker);
-    if (q.priceSource === 'YF') return yahooSpark1h(ticker);
-    return q.kind === 'rus' ? moexSpark1h(ticker) : yahooSpark1h(ticker);
-  }
-  return yahooSpark1h(ticker);
+/** Последний час движения (для мини-графика «Час» в списке). */
+function hourTail(points) {
+  if (!points || points.length < 2) return points || [];
+  const lastTs = points[points.length - 1][0];
+  const tail = points.filter((p) => p[0] >= lastTs - 3600_000);
+  if (tail.length >= 2) return tail;
+  return points.slice(-Math.min(6, points.length));
 }
 
 /* ================================================================
  *  Единая выдача котировок и историй
  * ================================================================ */
 
-async function getQuoteBase(raw) {
+async function getQuote(raw) {
   const rawUp = String(raw).toUpperCase();
   const parsed = parseSymbol(rawUp);
 
@@ -907,15 +890,6 @@ async function getQuoteBase(raw) {
     }
     return { symbol: rawUp, notFound: true };
   }
-}
-
-/** Котировка + мини-график часовых свечей для колонки «1Ч» списка. */
-async function getQuote(raw) {
-  const q = await getQuoteBase(raw);
-  if (q && !q.notFound && !q.unavailable) {
-    q.spark1h = await spark1hFor(q).catch(() => []);
-  }
-  return q;
 }
 
 async function getHistory(raw, range) {
