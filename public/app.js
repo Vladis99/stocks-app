@@ -31,7 +31,7 @@ function escapeHtml(s) {
   }[c]));
 }
 
-async function fetchJSON(url, timeoutMs = 15000) {
+async function fetchJSON(url, timeoutMs = 20000) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
@@ -45,6 +45,14 @@ async function fetchJSON(url, timeoutMs = 15000) {
   } finally { clearTimeout(t); }
 }
 
+/* ---------- Символы: AAPL | MOEX:SBER | SPB:AAPL ---------- */
+
+function splitSymbol(raw) {
+  const m = /^(MOEX|SPB):(.+)$/i.exec(String(raw));
+  if (m) return { source: m[1].toUpperCase(), ticker: m[2].toUpperCase(), display: m[2].toUpperCase() };
+  return { source: null, ticker: String(raw).toUpperCase(), display: String(raw).toUpperCase() };
+}
+
 /* ---------- Форматирование ---------- */
 
 const nfCache = new Map();
@@ -52,13 +60,14 @@ const nfCache = new Map();
 function priceFmt(v, currency) {
   if (v == null) return '—';
   try {
-    if (!nfCache.has(currency)) {
-      nfCache.set(currency, new Intl.NumberFormat('ru-RU', { style: 'currency', currency, maximumFractionDigits: 2 }));
+    if (currency != null) {
+      if (!nfCache.has(currency)) {
+        nfCache.set(currency, new Intl.NumberFormat('ru-RU', { style: 'currency', currency, maximumFractionDigits: 2 }));
+      }
+      return nfCache.get(currency).format(v);
     }
-    return nfCache.get(currency).format(v);
-  } catch {
-    return new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 }).format(v);
-  }
+  } catch { /* неизвестная валюта — обычное число */ }
+  return v.toLocaleString('ru-RU', { maximumFractionDigits: 2 });
 }
 
 function signedFmt(v, currency) {
@@ -86,10 +95,26 @@ function numShort(v) {
   return v.toLocaleString('ru-RU', { maximumFractionDigits: abs >= 1000 ? 0 : 2 });
 }
 
+function numFull(v) {
+  return v.toLocaleString('ru-RU', { maximumFractionDigits: 2 });
+}
+
+function sourceLabel(q) {
+  if (!q) return '—';
+  if (q.demo) return 'Демо-данные';
+  if (q.source === 'MOEX') return 'MOEX ISS (МосБиржа)';
+  if (q.source === 'SPB') {
+    if (q.priceSource === 'MOEX') return 'СПБ Биржа · цены МосБиржи';
+    if (q.priceSource === 'YF') return 'СПБ Биржа · цены Yahoo';
+    return 'spbexchange.ru';
+  }
+  return 'Yahoo Finance';
+}
+
 /* ================= Состояние ================= */
 
-const DEFAULT_SYMBOLS = ['AAPL', 'MSFT', 'NVDA', 'TSLA', 'SBER.ME'];
-const POPULAR = ['AAPL', 'MSFT', 'NVDA', 'TSLA', 'SBER.ME', '^GSPC', 'BTC-USD'];
+const DEFAULT_SYMBOLS = ['AAPL', 'MSFT', 'NVDA', 'MOEX:IMOEX', 'MOEX:SBER', 'SPB:AAPL'];
+const POPULAR = ['AAPL', 'NVDA', 'MOEX:IMOEX', 'MOEX:SBER', 'MOEX:GAZP', 'SPB:TSLA', 'BTC-USD'];
 const LS_SYMBOLS = 'stocks-app.watchlist.v1';
 const LS_INTERVAL = 'stocks-app.interval.v1';
 
@@ -116,8 +141,8 @@ const state = {
   intervalSec: 15,
   online: true,
   quotes: new Map(),     // symbol -> quote
-  lastPrices: new Map(), // symbol -> прошлая цена (для «мигалки»)
-  selected: null,        // тикер в детальном просмотре
+  lastPrices: new Map(),  // symbol -> прошлая цена (для «мигалки»)
+  selected: null,         // тикер в детальном просмотре
   range: '1mo',
   lastChart: null,        // последний ответ /api/chart
   chartGeom: null,       // геометрия отрисовки для ховера
@@ -210,10 +235,12 @@ function renderWatchlist() {
 
 function buildRow(symbol, q) {
   const tr = el('tr', 'row');
+  const parts = splitSymbol(symbol);
   tr.dataset.symbol = symbol;
 
   const tdSym = el('td', 'col-symbol');
-  tdSym.appendChild(el('span', 'sym', symbol));
+  tdSym.appendChild(el('span', 'sym', parts.display));
+  if (parts.source) tdSym.appendChild(el('span', 'tag src-' + parts.source.toLowerCase(), parts.source));
   if (q && q.demo) tdSym.appendChild(el('span', 'tag', 'demo'));
   tr.appendChild(tdSym);
 
@@ -236,7 +263,7 @@ function buildRow(symbol, q) {
     const up = (q.change != null ? q.change : 0) >= 0;
     tr.appendChild(el('td', 'col-name', q.name || ''));
 
-    const tdPrice = el('td', 'num price', priceFmt(q.price, q.currency));
+    const tdPrice = el('td', 'num price', q.price != null ? priceFmt(q.price, q.currency) : '—');
     const prev = state.lastPrices.get(symbol);
     if (prev != null && q.price != null && prev !== q.price) {
       tdPrice.classList.add(q.price > prev ? 'flash-up' : 'flash-down');
@@ -306,7 +333,20 @@ async function refreshNow() {
   try {
     const data = await fetchJSON(url);
     const map = new Map();
-    for (const q of data.quotes || []) map.set(q.symbol, q);
+    for (const q of data.quotes || []) {
+      let key = q.symbol;
+      /* авто-резолв: сервер мог определить биржу — запоминаем на будущее */
+      if (q.resolved && q.resolved !== q.symbol) {
+        const i = state.symbols.indexOf(q.symbol);
+        if (i !== -1) {
+          state.symbols[i] = q.resolved;
+          saveLS(LS_SYMBOLS, state.symbols);
+        }
+        key = q.resolved;
+        q.symbol = key;
+      }
+      map.set(key, q);
+    }
     state.quotes = map;
     state.online = true;
     renderWatchlist();
@@ -345,7 +385,7 @@ function updateBadge() {
     badge.textContent = '…';
   } else if (demoCount === 0) {
     badge.className = 'badge ok';
-    badge.textContent = 'Онлайн · Yahoo Finance';
+    badge.textContent = 'Онлайн · Yahoo + МосБиржа + СПБ';
   } else {
     badge.className = 'badge warn';
     badge.textContent = `Демо-данные: ${demoCount} из ${qs.length}`;
@@ -386,8 +426,10 @@ function renderSuggest(items) {
     list.appendChild(el('li', 'sug-empty', 'Ничего не найдено'));
   } else {
     for (const it of items) {
+      const parts = splitSymbol(it.symbol);
       const li = el('li');
-      li.appendChild(el('span', 'sug-sym', it.symbol));
+      li.appendChild(el('span', 'sug-sym', parts.display + (parts.source ? ' ' : '')));
+      if (parts.source) li.lastChild.appendChild(el('span', 'tag src-' + parts.source.toLowerCase(), parts.source));
       li.appendChild(el('span', 'sug-name', it.name || ''));
       if (it.exchange) li.appendChild(el('span', 'sug-exch', it.exchange));
       li.addEventListener('pointerdown', (e) => {
@@ -409,11 +451,12 @@ function openDetail(symbol) {
   hover.idx = null;
   const panel = $('#detailPanel');
   panel.hidden = false;
-  $('#detailSymbol').textContent = symbol;
+  $('#detailSymbol').textContent = splitSymbol(symbol).display;
   $('#detailName').textContent = '';
   $('#detailPrice').textContent = '…';
   $('#detailChange').textContent = '';
   $('#detailMeta').textContent = '';
+  $('#analyticsBlock').hidden = true;
   state.lastChart = null;
   updateRangeBar();
   loadChart();
@@ -436,13 +479,20 @@ async function loadChart() {
   status.hidden = false;
   try {
     const r = await fetchJSON(`/api/chart/${encodeURIComponent(symbol)}?range=${range}`);
+    if (r.resolved && state.symbols.includes(symbol)) {
+      const i = state.symbols.indexOf(symbol);
+      state.symbols[i] = r.resolved;
+      saveLS(LS_SYMBOLS, state.symbols);
+    }
     if (state.selected !== symbol || state.range !== range) return; // ответ устарел
+    if (r.resolved && r.resolved !== symbol) state.selected = r.resolved;
     state.lastChart = r;
     hover.idx = null;
     status.hidden = true;
     renderChart();
     renderDetailHeader(r);
     renderDetailMeta(r);
+    renderAnalytics(r);
   } catch (err) {
     status.textContent = 'Ошибка загрузки графика: ' + err.message;
     status.hidden = false;
@@ -452,18 +502,18 @@ async function loadChart() {
 function renderDetailHeader(r) {
   const q = state.quotes.get(state.selected);
   const price = q && q.price != null ? q.price : r.price;
-  const currency = (q && q.currency) || r.currency || 'USD';
-  $('#detailSymbol').textContent = state.selected;
+  const currency = (q && q.currency !== undefined) ? q.currency : r.currency;
+  $('#detailSymbol').textContent = splitSymbol(state.selected).display;
 
   let name = (q && q.name) || r.name || '';
   const exchange = (q && q.exchange) || r.exchange || '';
   if (exchange) name += ' · ' + exchange;
   if (r.demo) name += '  (демо-данные)';
+  if (q && q.note && !r.demo) name += '  (' + q.note + ')';
   $('#detailName').textContent = name;
 
   const priceEl = $('#detailPrice');
   priceEl.textContent = priceFmt(price, currency);
-  priceEl.className = '';
 
   let change = null, pct = null;
   if (q && q.change != null) {
@@ -486,7 +536,7 @@ function renderDetailHeader(r) {
 
 function renderDetailMeta(r) {
   const q = state.quotes.get(state.selected);
-  const cur = (q && q.currency) || r.currency || 'USD';
+  const cur = q && q.currency !== undefined ? q.currency : r.currency;
   const prevClose = q ? q.previousClose : r.previousClose;
   let dayRange = '—';
   const lo = q ? q.dayLow : r.dayLow;
@@ -498,9 +548,10 @@ function renderDetailMeta(r) {
     ['Дн. диапазон', dayRange],
     ['Объём', volumeFmt(q ? q.volume : r.volume)],
     ['Биржа', (q && q.exchange) || r.exchange || '—'],
-    ['Валюта', cur],
-    ['Источник', r.demo ? 'Демо-данные' : 'Yahoo Finance'],
+    ['Валюта', cur != null ? cur : 'пункты'],
+    ['Источник', sourceLabel(q || r)],
   ];
+  if (r.chartSource) items.push(['Свечи графика', r.demo ? 'Демо' : r.chartSource]);
 
   const box = $('#detailMeta');
   box.textContent = '';
@@ -509,6 +560,78 @@ function renderDetailMeta(r) {
     d.appendChild(el('span', 'meta-k', k));
     d.appendChild(el('span', 'meta-v', v));
     box.appendChild(d);
+  }
+}
+
+/* ---------- Аналитика за период ---------- */
+
+function renderAnalytics(r) {
+  const box = $('#analyticsBlock');
+  const pts = r.points;
+  if (!pts || pts.length < 5) { box.hidden = true; return; }
+  box.hidden = false;
+
+  const closes = pts.map((p) => p[1]);
+  const vols = pts.map((p) => (p.length > 2 ? p[2] : null));
+  const hasVol = vols.some((v) => v != null && v > 0);
+  const first = closes[0];
+  const last = closes[closes.length - 1];
+  const periodPct = first ? (last / first - 1) * 100 : 0;
+
+  let min = Infinity, max = -Infinity;
+  for (const c of closes) { if (c < min) min = c; if (c > max) max = c; }
+
+  /* доходности и волатильность */
+  const rets = [];
+  for (let i = 1; i < closes.length; i++) {
+    if (closes[i - 1] > 0) rets.push(closes[i] / closes[i - 1] - 1);
+  }
+  let annVol = null;
+  if (rets.length >= 5) {
+    const mean = rets.reduce((a, b) => a + b, 0) / rets.length;
+    const variance = rets.reduce((a, b) => a + (b - mean) ** 2, 0) / rets.length;
+    const sd = Math.sqrt(variance);
+    const minutes = ({ '5m': 5, '10m': 10, '15m': 15, '30m': 30, '60m': 60 })[r.interval] || null;
+    const perYear = ({ '1d': 252, '1wk': 52, '1mo': 12 })[r.interval] || (minutes ? 252 * (390 / minutes) : 252);
+    annVol = sd * Math.sqrt(perYear) * 100;
+  }
+
+  /* SMA20 */
+  let sma20 = null;
+  if (closes.length >= 20) {
+    const last20 = closes.slice(-20);
+    sma20 = last20.reduce((a, b) => a + b, 0) / 20;
+  }
+
+  const posInRange = max > min ? ((last - min) / (max - min)) * 100 : 50;
+
+  let avgVol = null;
+  if (hasVol) {
+    const vv = vols.filter((v) => v != null && v > 0);
+    avgVol = vv.reduce((a, b) => a + b, 0) / vv.length;
+  }
+
+  const upPeriod = periodPct >= 0;
+  const items = [
+    ['Изм. за период', pctFmt(periodPct), upPeriod ? 'up' : 'down'],
+    ['Минимум / Максимум', `${numFull(min)} / ${numFull(max)}`, ''],
+    ['Позиция в диапазоне', Math.round(posInRange) + ' %', ''],
+    ['Волатильность (годовая)', annVol != null ? '≈ ' + numFull(annVol) + ' %' : '—', ''],
+  ];
+  if (sma20 != null) {
+    items.push(['SMA20', `${numFull(sma20)} · ${last >= sma20 ? 'выше' : 'ниже'}`, last >= sma20 ? 'up' : 'down']);
+  }
+  if (avgVol != null) {
+    items.push(['Средний объём', volumeFmt(avgVol), '']);
+  }
+
+  const boxRow = $('#analyticsRow');
+  boxRow.textContent = '';
+  for (const [k, v, cls] of items) {
+    const d = el('div', 'meta-item' + (cls ? ' ' + cls : ''));
+    d.appendChild(el('span', 'meta-k', k));
+    d.appendChild(el('span', 'meta-v', v));
+    boxRow.appendChild(d);
   }
 }
 
@@ -521,8 +644,11 @@ function upColor(r) {
 
 function fmtTick(ts) {
   const d = new Date(ts);
-  if (state.range === '1d') return d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
-  if (state.range === '5d') return d.toLocaleTimeString('ru-RU', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+  if (state.range === '1d' || state.range === '5d') {
+    return d.toLocaleTimeString('ru-RU', state.range === '1d'
+      ? { hour: '2-digit', minute: '2-digit' }
+      : { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+  }
   if (state.range === '5y') return d.toLocaleDateString('ru-RU', { month: 'short', year: '2-digit' });
   return d.toLocaleDateString('ru-RU', { day: '2-digit', month: 'short' });
 }
@@ -684,7 +810,7 @@ function renderChart() {
 function showTooltip(p, x, y) {
   const tip = $('#chartTooltip');
   const r = state.lastChart;
-  const cur = r.currency || 'USD';
+  const cur = r.currency !== undefined ? r.currency : null;
   tip.innerHTML = `<b>${escapeHtml(priceFmt(p[1], cur))}</b><span class="tip-time">${escapeHtml(fmtFullTick(p[0]))}</span>`;
   tip.hidden = false;
   const wrap = $('#chartWrap');
@@ -820,6 +946,9 @@ function bindEvents() {
 function init() {
   let symbols = loadLS(LS_SYMBOLS, DEFAULT_SYMBOLS);
   if (!Array.isArray(symbols)) symbols = DEFAULT_SYMBOLS;
+  /* миграция: Yahoo давно не транслирует МосБиржу — тикеры вида SBER.ME
+     заменяем на код без суффикса, дальше авто-резолв подберёт МосБиржу */
+  symbols = symbols.map((s) => String(s).replace(/\.ME$/i, ''));
   state.symbols = symbols;
 
   let iv = Number(loadLS(LS_INTERVAL, 15));

@@ -245,6 +245,16 @@ tr.row-error { cursor: default; opacity: 0.65; }
   color: var(--amber);
   border: 1px solid rgba(245, 158, 11, 0.4);
 }
+.tag.src-moex {
+  background: rgba(79, 140, 255, 0.14);
+  color: #7aa7ff;
+  border-color: rgba(79, 140, 255, 0.4);
+}
+.tag.src-spb {
+  background: rgba(167, 139, 250, 0.14);
+  color: #b9a5ff;
+  border-color: rgba(167, 139, 250, 0.4);
+}
 
 .col-name { color: #c3ccda; max-width: 280px; overflow: hidden; text-overflow: ellipsis; }
 td.price { font-weight: 600; }
@@ -400,6 +410,22 @@ button.rm:hover { color: var(--red); background: rgba(239, 68, 68, 0.12); }
 }
 .meta-k { font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
 .meta-v { font-size: 13.5px; font-weight: 600; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; }
+
+.meta-item.up .meta-v { color: var(--green); }
+.meta-item.down .meta-v { color: var(--red); }
+
+/* ---------- Аналитика ---------- */
+
+.analytics-head { padding: 2px 20px 8px; }
+.analytics-head h3 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--muted);
+}
+#analyticsBlock .meta-row { padding-top: 0; }
 
 /* ---------- Подвал и тосты ---------- */
 

@@ -1,8 +1,8 @@
 {
   "name": "stocks-app",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
-  "description": "Мини-дашборд для просмотра и отслеживания котировок акций (Yahoo Finance через локальный прокси, демо-режим без сети)",
+  "description": "Мини-дашборд котировок: МосБиржа (MOEX ISS), СПБ Биржа и Yahoo Finance через локальный прокси, с аналитикой и демо-режимом без сети",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"

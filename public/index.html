@@ -32,7 +32,7 @@
     <div class="card-head">
       <h2>Список наблюдения</h2>
       <div class="add-wrap">
-        <input id="symbolInput" placeholder="Тикер: AAPL, SBER.ME, ^GSPC, BTC-USD…" autocomplete="off" spellcheck="false">
+        <input id="symbolInput" placeholder="Тикер: AAPL, MOEX:SBER, SPB:AAPL, ^GSPC…" autocomplete="off" spellcheck="false">
         <ul id="suggestList" class="suggest" hidden></ul>
       </div>
     </div>
@@ -78,12 +78,19 @@
       <div id="chartTooltip" class="chart-tip" hidden></div>
     </div>
     <div id="detailMeta" class="meta-row"></div>
+    <div id="analyticsBlock" hidden>
+      <div class="analytics-head">
+        <h3>Аналитика за период</h3>
+      </div>
+      <div id="analyticsRow" class="meta-row analytics"></div>
+    </div>
   </section>
 </main>
 
 <footer class="foot">
-  Данные: Yahoo Finance (через локальный прокси-сервер). При недоступности сети показываются демо-данные.<br>
-  Информация носит ознакомительный характер и не является инвестиционной рекомендацией.
+  Данные: Yahoo Finance · МосБиржа (MOEX ISS) · СПБ Биржа (spbexchange.ru) — через локальный прокси-сервер.<br>
+  При недоступности источников показываются демо-данные. Информация носит ознакомительный характер
+  и не является инвестиционной рекомендацией.
 </footer>
 
 <div id="toasts"></div>
