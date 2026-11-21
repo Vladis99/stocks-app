@@ -232,6 +232,16 @@ function parseYfChart(json) {
   return { meta, points };
 }
 
+/** Категория инструмента Yahoo для группировки списка наблюдения. */
+function yfCategory(instrumentType) {
+  const t = String(instrumentType || '').toUpperCase();
+  if (t.includes('CRYPTO')) return 'crypto';
+  if (t === 'INDEX') return 'index';
+  if (t === 'FUTURE') return 'commodity';
+  if (t === 'CURRENCY') return 'other';
+  return 'america';
+}
+
 async function yahooQuote(ticker) {
   const cached = yahooQuoteCache.get(ticker);
   if (cached && Date.now() - cached.at < YF_QUOTE_TTL) return cached.data;
@@ -249,6 +259,7 @@ async function yahooQuote(ticker) {
     source: 'YF',
     notFound: false,
     symbol: ticker,
+    category: yfCategory(meta.instrumentType),
     name: meta.longName || meta.shortName || ticker,
     fullName: meta.longName || meta.shortName || ticker,
     exchange: meta.fullExchangeName || meta.exchangeName || '',
@@ -524,6 +535,7 @@ async function moexQuote(ticker) {
     source: 'MOEX',
     notFound: false,
     symbol: 'MOEX:' + ticker,
+    category: isIndex ? 'index' : 'russia',
     name: s.SHORTNAME || s.SECNAME || ticker,
     fullName: s.SECNAME || s.SHORTNAME || ticker,
     exchange: 'МосБиржа',
@@ -670,6 +682,7 @@ async function spbQuote(ticker) {
     notFound: false,
     symbol: 'SPB:' + ticker,
     kind,
+    category: kind === 'rus' ? 'russia' : 'america',
     name: row.fullnameRu || ticker,
     fullName: row.fullnameRu || ticker,
     exchange: 'СПБ Биржа',

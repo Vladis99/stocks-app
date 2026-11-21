@@ -112,12 +112,23 @@ function sourceLabel(q) {
 
 /* ================= Состояние ================= */
 
-const DEFAULT_SYMBOLS = ['AAPL', 'MSFT', 'NVDA', 'MOEX:IMOEX', 'MOEX:SBER', 'SPB:AAPL'];
-const POPULAR = ['AAPL', 'NVDA', 'MOEX:IMOEX', 'MOEX:SBER', 'MOEX:GAZP', 'SPB:TSLA', 'BTC-USD'];
+const DEFAULT_SYMBOLS = ['AAPL', 'NVDA', 'MOEX:IMOEX', 'MOEX:SBER', 'MOEX:GAZP', 'SPB:AAPL', 'BTC-USD', 'BZ=F'];
+const POPULAR = ['AAPL', 'NVDA', 'MOEX:IMOEX', 'MOEX:SBER', 'MOEX:GAZP', 'SPB:TSLA', 'BTC-USD', 'ETH-USD', 'BZ=F', 'GC=F'];
 const LS_SYMBOLS = 'stocks-app.watchlist.v1';
 const LS_INTERVAL = 'stocks-app.interval.v1';
 const LS_INDICATORS = 'stocks-app.indicators.v1';
 const LS_CHART_STYLE = 'stocks-app.chartstyle.v1';
+const LS_GROUPS = 'stocks-app.groups.v1';
+
+/* Группы списка наблюдения (в порядке отображения). */
+const GROUP_DEFS = [
+  { key: 'commodity', label: 'Товарка' },
+  { key: 'crypto', label: 'Крипта' },
+  { key: 'russia', label: 'Рынок РФ' },
+  { key: 'index', label: 'Индексы' },
+  { key: 'america', label: 'Америка' },
+  { key: 'other', label: 'Прочее' },
+];
 
 const INTERVALS = [
   { v: 5, label: '5 сек' },
@@ -166,12 +177,14 @@ const state = {
   lastInd: null,         // посчитанные индикаторы для последнего графика
   chartGeom: null,       // геометрия отрисовки для ховера
   indicators: { volume: true, rsi: true, macd: true, ema: true },
+  groupOverrides: {},   // symbol -> категория, заданная вручную перетаскиванием
   timerId: null,
   nextTickAt: 0,
   searchSeq: 0,
 };
 
 const hover = { idx: null };
+const drag = { symbol: null };
 
 /* ================= Индикаторы ================= */
 
@@ -289,6 +302,78 @@ function drawSpark(canvas, points, up) {
   ctx.stroke();
 }
 
+/* ---------- Группы: категория тикера и перенос между группами ---------- */
+
+/* Эвристика до загрузки котировки (чтобы группы не прыгали). */
+function guessCategory(symbol) {
+  const s = String(symbol).toUpperCase();
+  if (/[A-Z0-9]{2,8}-USD$/.test(s)) return 'crypto';
+  if (s.endsWith('=F')) return 'commodity';
+  if (s.startsWith('^')) return 'index';
+  if (s.startsWith('MOEX:')) return 'russia';
+  return 'america';
+}
+
+function autoCategory(symbol) {
+  const q = state.quotes.get(symbol);
+  return (q && q.category) || guessCategory(symbol);
+}
+
+/* Итоговая категория: ручной перенос > данные биржи > эвристика. */
+function effectiveCategory(symbol) {
+  const ov = state.groupOverrides[symbol];
+  if (ov && GROUP_DEFS.some((g) => g.key === ov)) return ov;
+  const q = state.quotes.get(symbol);
+  if (q && (q.notFound || q.unavailable)) return 'other';
+  if (q && q.category) return q.category;
+  return guessCategory(symbol);
+}
+
+function symbolsOfGroup(key) {
+  return state.symbols.filter((s) => effectiveCategory(s) === key);
+}
+
+function setGroupOverride(symbol, catKey) {
+  if (catKey === autoCategory(symbol)) delete state.groupOverrides[symbol];
+  else state.groupOverrides[symbol] = catKey;
+  saveLS(LS_GROUPS, state.groupOverrides);
+}
+
+/* Перестановка внутри списка (before — вставить перед target). */
+function moveSymbol(src, target, before) {
+  if (!src || src === target) return;
+  if (effectiveCategory(src) !== effectiveCategory(target)) {
+    setGroupOverride(src, effectiveCategory(target));
+  }
+  const from = state.symbols.indexOf(src);
+  if (from === -1) return;
+  state.symbols.splice(from, 1);
+  const to = state.symbols.indexOf(target);
+  if (to === -1) state.symbols.push(src);
+  else if (before) state.symbols.splice(to, 0, src);
+  else state.symbols.splice(to + 1, 0, src);
+  saveLS(LS_SYMBOLS, state.symbols);
+  renderWatchlist();
+}
+
+/* Перенос в группу (на заголовок) — в начало группы. */
+function moveToGroup(src, catKey) {
+  if (!src) return;
+  setGroupOverride(src, catKey);
+  const from = state.symbols.indexOf(src);
+  if (from !== -1) state.symbols.splice(from, 1);
+  const idx = state.symbols.findIndex((s) => effectiveCategory(s) === catKey);
+  if (idx === -1) state.symbols.push(src);
+  else state.symbols.splice(idx, 0, src);
+  saveLS(LS_SYMBOLS, state.symbols);
+  renderWatchlist();
+}
+
+function clearDropHints() {
+  $$('.drop-above, .drop-below, .drop-into', $('#watchBody'))
+    .forEach((n) => n.classList.remove('drop-above', 'drop-below', 'drop-into'));
+}
+
 /* ================= Список наблюдения ================= */
 
 function renderWatchlist() {
@@ -296,8 +381,13 @@ function renderWatchlist() {
   body.textContent = '';
   $('#emptyState').hidden = state.symbols.length > 0;
 
-  for (const symbol of state.symbols) {
-    body.appendChild(buildRow(symbol, state.quotes.get(symbol)));
+  for (const g of GROUP_DEFS) {
+    const syms = symbolsOfGroup(g.key);
+    if (!syms.length) continue;
+    body.appendChild(buildGroupHead(g, syms.length));
+    for (const symbol of syms) {
+      body.appendChild(buildRow(symbol, state.quotes.get(symbol)));
+    }
   }
 
   const newPrices = new Map();
@@ -305,6 +395,30 @@ function renderWatchlist() {
     if (q && q.price != null) newPrices.set(s, q.price);
   }
   state.lastPrices = newPrices;
+}
+
+function buildGroupHead(g, count) {
+  const tr = el('tr', 'group-head');
+  const td = el('td');
+  td.colSpan = 8;
+  td.appendChild(el('span', 'group-title', g.label));
+  td.appendChild(el('span', 'group-count', String(count)));
+  tr.appendChild(td);
+  /* приём перетаскивания: перенос тикера в эту группу */
+  tr.addEventListener('dragover', (e) => {
+    if (!drag.symbol) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    tr.classList.add('drop-into');
+  });
+  tr.addEventListener('dragleave', () => tr.classList.remove('drop-into'));
+  tr.addEventListener('drop', (e) => {
+    e.preventDefault();
+    tr.classList.remove('drop-into');
+    if (drag.symbol) moveToGroup(drag.symbol, g.key);
+    drag.symbol = null;
+  });
+  return tr;
 }
 
 function buildRow(symbol, q) {
@@ -378,6 +492,41 @@ function buildRow(symbol, q) {
 
   tr.addEventListener('click', () => {
     if (!(q && q.notFound)) openDetail(symbol);
+  });
+
+  /* перетаскивание: тянуть строку — меняется порядок; бросить на строку
+     другой группы — переносится в неё; на заголовок группы — в начало */
+  tr.draggable = true;
+  tr.addEventListener('dragstart', (e) => {
+    drag.symbol = symbol;
+    tr.classList.add('dragging');
+    e.dataTransfer.effectAllowed = 'move';
+    try { e.dataTransfer.setData('text/plain', symbol); } catch { /* ignore */ }
+  });
+  tr.addEventListener('dragend', () => {
+    tr.classList.remove('dragging');
+    clearDropHints();
+    drag.symbol = null;
+  });
+  tr.addEventListener('dragover', (e) => {
+    if (!drag.symbol || drag.symbol === symbol) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    const rect = tr.getBoundingClientRect();
+    const before = e.clientY < rect.top + rect.height / 2;
+    tr.classList.toggle('drop-above', before);
+    tr.classList.toggle('drop-below', !before);
+  });
+  tr.addEventListener('dragleave', () => tr.classList.remove('drop-above', 'drop-below'));
+  tr.addEventListener('drop', (e) => {
+    e.preventDefault();
+    tr.classList.remove('drop-above', 'drop-below');
+    const src = drag.symbol;
+    if (!src || src === symbol) { drag.symbol = null; return; }
+    const rect = tr.getBoundingClientRect();
+    const before = e.clientY < rect.top + rect.height / 2;
+    drag.symbol = null;
+    moveSymbol(src, symbol, before);
   });
   return tr;
 }
@@ -1332,6 +1481,9 @@ function init() {
 
   const savedStyle = loadLS(LS_CHART_STYLE, 'candles');
   state.chartStyle = savedStyle === 'line' || savedStyle === 'candles' ? savedStyle : 'candles';
+
+  let overrides = loadLS(LS_GROUPS, {});
+  state.groupOverrides = (overrides && typeof overrides === 'object' && !Array.isArray(overrides)) ? overrides : {};
 
   buildIntervalSelect();
   buildRangeBar();
