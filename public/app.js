@@ -275,7 +275,7 @@ function roundRect(ctx, x, y, w, h, r) {
 
 function drawSpark(canvas, points, up) {
   if (!points || points.length < 2) return;
-  const W = 110, H = 34;
+  const W = 92, H = 26;
   const ctx = setupCanvas(canvas, W, H);
   const vals = points.map((p) => p[1]);
   let min = Math.min(...vals), max = Math.max(...vals);
@@ -688,6 +688,11 @@ function openDetail(symbol) {
   hover.idx = null;
   const panel = $('#detailPanel');
   panel.hidden = false;
+  /* на широких экранах график открывается справа от списка */
+  $('main').classList.add('with-detail');
+  if (!window.matchMedia('(min-width: 1080px)').matches) {
+    panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
   $('#detailSymbol').textContent = splitSymbol(symbol).display;
   $('#detailName').textContent = '';
   $('#detailPrice').textContent = '…';
@@ -707,6 +712,7 @@ function closeDetail() {
   state.chartGeom = null;
   hover.idx = null;
   $('#detailPanel').hidden = true;
+  $('main').classList.remove('with-detail');
 }
 
 async function loadChart() {
@@ -916,7 +922,7 @@ function fmtFullTick(ts) {
 }
 
 function baseChartHeight() {
-  return Math.round(Math.min(Math.max(window.innerHeight * 0.42, 250), 420));
+  return Math.round(Math.min(Math.max(window.innerHeight * 0.40, 240), 400));
 }
 
 /** Рамка и подпись нижней панели. */
