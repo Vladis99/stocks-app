@@ -387,6 +387,13 @@ button.rm:hover { color: var(--red); background: rgba(239, 68, 68, 0.12); }
   border-color: rgba(45, 212, 191, 0.5);
 }
 
+.ind-sep {
+  width: 1px;
+  height: 18px;
+  background: var(--border);
+  margin: 0 6px;
+}
+
 .chart-wrap {
   position: relative;
   height: clamp(260px, 45vh, 420px);

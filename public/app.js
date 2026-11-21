@@ -101,7 +101,6 @@ function numFull(v) {
 
 function sourceLabel(q) {
   if (!q) return '—';
-  if (q.demo) return 'Демо-данные';
   if (q.source === 'MOEX') return 'MOEX ISS (МосБиржа)';
   if (q.source === 'SPB') {
     if (q.priceSource === 'MOEX') return 'СПБ Биржа · цены МосБиржи';
@@ -118,6 +117,7 @@ const POPULAR = ['AAPL', 'NVDA', 'MOEX:IMOEX', 'MOEX:SBER', 'MOEX:GAZP', 'SPB:TS
 const LS_SYMBOLS = 'stocks-app.watchlist.v1';
 const LS_INTERVAL = 'stocks-app.interval.v1';
 const LS_INDICATORS = 'stocks-app.indicators.v1';
+const LS_CHART_STYLE = 'stocks-app.chartstyle.v1';
 
 const INTERVALS = [
   { v: 5, label: '5 сек' },
@@ -128,13 +128,16 @@ const INTERVALS = [
   { v: 0, label: 'вручную' },
 ];
 
+/* 4-часовик открывается по умолчанию при клике по тикеру */
+const DEFAULT_RANGE = '4h';
 const RANGES = [
-  { key: '1d', label: '1Д' },
-  { key: '1w', label: 'Нед' },
-  { key: '1mo', label: '1М' },
-  { key: '6mo', label: '6М' },
-  { key: '1y', label: '1Г' },
-  { key: '5y', label: '5Л' },
+  { key: '1d', label: '1Д', title: '10-минутные свечи текущей сессии' },
+  { key: '4h', label: '4Ч', title: '4-часовые свечи (~45 дней)' },
+  { key: '1w', label: 'Нед', title: 'Недельные свечи за 2 года' },
+  { key: '1mo', label: '1М', title: 'Дневные свечи за месяц' },
+  { key: '6mo', label: '6М', title: 'Дневные свечи за полгода' },
+  { key: '1y', label: '1Г', title: 'Дневные свечи за год' },
+  { key: '5y', label: '5Л', title: 'Месячные свечи за 5 лет' },
 ];
 
 const INDICATOR_DEFS = [
@@ -144,6 +147,11 @@ const INDICATOR_DEFS = [
   { key: 'ema', label: 'EMA', title: 'EMA 20 и EMA 50 поверх цены' },
 ];
 
+const CHART_STYLES = [
+  { v: 'line', label: 'Линия' },
+  { v: 'candles', label: 'Свечи' },
+];
+
 const state = {
   symbols: null,
   intervalSec: 15,
@@ -151,7 +159,8 @@ const state = {
   quotes: new Map(),     // symbol -> quote
   lastPrices: new Map(),  // symbol -> прошлая цена (для «мигалки»)
   selected: null,        // тикер в детальном просмотре
-  range: '1mo',
+  range: DEFAULT_RANGE,
+  chartStyle: 'candles', // 'line' | 'candles'
   lastChart: null,        // последний ответ /api/chart
   lastInd: null,         // посчитанные индикаторы для последнего графика
   chartGeom: null,       // геометрия отрисовки для ховера
@@ -305,7 +314,6 @@ function buildRow(symbol, q) {
   const tdSym = el('td', 'col-symbol');
   tdSym.appendChild(el('span', 'sym', parts.display));
   if (parts.source) tdSym.appendChild(el('span', 'tag src-' + parts.source.toLowerCase(), parts.source));
-  if (q && q.demo) tdSym.appendChild(el('span', 'tag', 'demo'));
   tr.appendChild(tdSym);
 
   if (!q) {
@@ -318,6 +326,14 @@ function buildRow(symbol, q) {
   } else if (q.notFound) {
     tr.classList.add('row-error');
     tr.appendChild(el('td', 'col-name muted', 'Тикер не найден'));
+    tr.appendChild(el('td', 'num muted', '—'));
+    tr.appendChild(el('td', 'num muted', '—'));
+    tr.appendChild(el('td', 'num muted', '—'));
+    tr.appendChild(el('td', 'num muted', '—'));
+    tr.appendChild(el('td', 'col-spark'));
+  } else if (q.unavailable) {
+    tr.classList.add('row-error');
+    tr.appendChild(el('td', 'col-name muted', 'Источник недоступен'));
     tr.appendChild(el('td', 'num muted', '—'));
     tr.appendChild(el('td', 'num muted', '—'));
     tr.appendChild(el('td', 'num muted', '—'));
@@ -439,7 +455,7 @@ function scheduleNext() {
 
 function updateBadge() {
   const qs = [...state.quotes.values()].filter(Boolean);
-  const demoCount = qs.filter((q) => q.demo).length;
+  const badCount = qs.filter((q) => q.unavailable).length;
   const badge = $('#connBadge');
   if (!state.online) {
     badge.className = 'badge err';
@@ -447,12 +463,15 @@ function updateBadge() {
   } else if (qs.length === 0) {
     badge.className = 'badge';
     badge.textContent = '…';
-  } else if (demoCount === 0) {
+  } else if (badCount === 0) {
     badge.className = 'badge ok';
     badge.textContent = 'Онлайн · Yahoo + МосБиржа + СПБ';
+  } else if (badCount === qs.length) {
+    badge.className = 'badge err';
+    badge.textContent = 'Источники недоступны';
   } else {
     badge.className = 'badge warn';
-    badge.textContent = `Демо-данные: ${demoCount} из ${qs.length}`;
+    badge.textContent = `Недоступно: ${badCount} из ${qs.length}`;
   }
 }
 
@@ -513,6 +532,7 @@ function renderSuggest(items) {
 
 function openDetail(symbol) {
   state.selected = symbol;
+  state.range = DEFAULT_RANGE; /* по умолчанию открываем 4-часовик */
   hover.idx = null;
   const panel = $('#detailPanel');
   panel.hidden = false;
@@ -561,7 +581,7 @@ async function loadChart() {
     renderDetailMeta(r);
     renderAnalytics(r);
   } catch (err) {
-    status.textContent = 'Ошибка загрузки графика: ' + err.message;
+    status.textContent = 'График недоступен: ' + err.message;
     status.hidden = false;
   }
 }
@@ -572,11 +592,15 @@ function renderDetailHeader(r) {
   const currency = (q && q.currency !== undefined) ? q.currency : r.currency;
   $('#detailSymbol').textContent = splitSymbol(state.selected).display;
 
-  let name = (q && q.name) || r.name || '';
-  const exchange = (q && q.exchange) || r.exchange || '';
-  if (exchange) name += ' · ' + exchange;
-  if (r.demo) name += '  (демо-данные)';
-  if (q && q.note && !r.demo) name += '  (' + q.note + ')';
+  let name;
+  if (q && q.unavailable) {
+    name = 'Источник временно недоступен';
+  } else {
+    name = (q && q.name) || r.name || '';
+    const exchange = (q && q.exchange) || r.exchange || '';
+    if (exchange) name += ' · ' + exchange;
+    if (q && q.note) name += '  (' + q.note + ')';
+  }
   $('#detailName').textContent = name;
 
   const priceEl = $('#detailPrice');
@@ -616,9 +640,9 @@ function renderDetailMeta(r) {
     ['Объём', volumeFmt(q ? q.volume : r.volume)],
     ['Биржа', (q && q.exchange) || r.exchange || '—'],
     ['Валюта', cur != null ? cur : 'пункты'],
-    ['Источник', sourceLabel(q || r)],
+    ['Источник', q && q.unavailable ? 'недоступен' : sourceLabel(q || r)],
   ];
-  if (r.chartSource) items.push(['Свечи графика', r.demo ? 'Демо' : r.chartSource]);
+  if (r.chartSource) items.push(['Свечи графика', r.chartSource]);
 
   const box = $('#detailMeta');
   box.textContent = '';
@@ -646,7 +670,15 @@ function renderAnalytics(r) {
   const periodPct = first ? (last / first - 1) * 100 : 0;
 
   let min = Infinity, max = -Infinity;
-  for (const c of closes) { if (c < min) min = c; if (c > max) max = c; }
+  for (const p of pts) {
+    const c = p[1];
+    if (c < min) min = c;
+    if (c > max) max = c;
+    if (p.length > 5 && p[4] != null && p[5] != null) {
+      if (p[4] > max) max = p[4];
+      if (p[5] < min) min = p[5];
+    }
+  }
 
   /* доходности и волатильность */
   const rets = [];
@@ -658,7 +690,7 @@ function renderAnalytics(r) {
     const mean = rets.reduce((a, b) => a + b, 0) / rets.length;
     const variance = rets.reduce((a, b) => a + (b - mean) ** 2, 0) / rets.length;
     const sd = Math.sqrt(variance);
-    const minutes = ({ '5m': 5, '10m': 10, '15m': 15, '30m': 30, '60m': 60 })[r.interval] || null;
+    const minutes = ({ '5m': 5, '10m': 10, '15m': 15, '30m': 30, '60m': 60, '4h': 240 })[r.interval] || null;
     const perYear = ({ '1d': 252, '1wk': 52, '1mo': 12 })[r.interval] || (minutes ? 252 * (390 / minutes) : 252);
     annVol = sd * Math.sqrt(perYear) * 100;
   }
@@ -714,6 +746,10 @@ function fmtTick(ts) {
   if (state.range === '1d') {
     return d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
   }
+  if (state.range === '4h') {
+    return d.toLocaleDateString('ru-RU', { day: '2-digit', month: 'short' })
+      + ' ' + d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+  }
   if (state.range === '5y') return d.toLocaleDateString('ru-RU', { month: 'short', year: '2-digit' });
   return d.toLocaleDateString('ru-RU', { day: '2-digit', month: 'short' });
 }
@@ -721,7 +757,7 @@ function fmtTick(ts) {
 function fmtFullTick(ts) {
   const d = new Date(ts);
   const date = d.toLocaleDateString('ru-RU', { day: '2-digit', month: 'long' });
-  if (state.range === '1d') {
+  if (state.range === '1d' || state.range === '4h') {
     return `${date}, ${d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}`;
   }
   return date + (state.range === '5y' ? ' ' + d.getFullYear() : '');
@@ -823,7 +859,15 @@ function renderChart() {
   const priceTop = pad.t;
   const priceH = base - pad.t - pad.b;
   let min = Infinity, max = -Infinity;
-  for (const c of closes) { if (c < min) min = c; if (c > max) max = c; }
+  for (const p of pts) {
+    const c = p[1];
+    if (c < min) min = c;
+    if (c > max) max = c;
+    if (p.length > 5 && p[4] != null && p[5] != null) {
+      if (p[4] > max) max = p[4];
+      if (p[5] < min) min = p[5];
+    }
+  }
   if (ema20) for (const v of ema20) if (v != null) { if (v < min) min = v; if (v > max) max = v; }
   if (ema50) for (const v of ema50) if (v != null) { if (v < min) min = v; if (v > max) max = v; }
   const padY = (max - min) * 0.08 || Math.abs(max) * 0.001 || 1;
@@ -848,28 +892,57 @@ function renderChart() {
   }
 
   const color = upColor(r);
+  const asCandles = state.chartStyle === 'candles'
+    && pts.every((p) => p.length > 5 && p[3] != null && p[4] != null && p[5] != null);
 
-  /* заливка под линией цены */
-  const grad = ctx.createLinearGradient(0, priceTop, 0, priceTop + priceH);
-  grad.addColorStop(0, hexA(color, 0.28));
-  grad.addColorStop(1, hexA(color, 0));
-  ctx.beginPath();
-  ctx.moveTo(X(t0), Yp(closes[0]));
-  for (let i = 1; i < pts.length; i++) ctx.lineTo(X(pts[i][0]), Yp(closes[i]));
-  ctx.lineTo(X(t1), priceTop + priceH);
-  ctx.lineTo(X(t0), priceTop + priceH);
-  ctx.closePath();
-  ctx.fillStyle = grad;
-  ctx.fill();
+  if (asCandles) {
+    /* свечи: тело open-close, тень high-low */
+    const bodyW = Math.max(2, Math.min(12, (iw / pts.length) * 0.7));
+    for (let i = 0; i < pts.length; i++) {
+      const t = pts[i][0];
+      const c = pts[i][1];
+      const o = pts[i][3];
+      const h = pts[i][4];
+      const l = pts[i][5];
+      const up = c >= o;
+      const col = up ? '#22c55e' : '#ef4444';
+      const xC = X(t);
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(xC, Yp(h));
+      ctx.lineTo(xC, Yp(l));
+      ctx.stroke();
+      const yO = Yp(o);
+      const yC = Yp(c);
+      const top = Math.min(yO, yC);
+      const bh = Math.max(1, Math.abs(yC - yO));
+      ctx.fillStyle = up ? 'rgba(34, 197, 94, 0.85)' : 'rgba(239, 68, 68, 0.85)';
+      ctx.fillRect(xC - bodyW / 2, top, bodyW, bh);
+    }
+  } else {
+    /* заливка под линией цены */
+    const grad = ctx.createLinearGradient(0, priceTop, 0, priceTop + priceH);
+    grad.addColorStop(0, hexA(color, 0.28));
+    grad.addColorStop(1, hexA(color, 0));
+    ctx.beginPath();
+    ctx.moveTo(X(t0), Yp(closes[0]));
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(X(pts[i][0]), Yp(closes[i]));
+    ctx.lineTo(X(t1), priceTop + priceH);
+    ctx.lineTo(X(t0), priceTop + priceH);
+    ctx.closePath();
+    ctx.fillStyle = grad;
+    ctx.fill();
 
-  /* линия цены */
-  ctx.beginPath();
-  ctx.moveTo(X(t0), Yp(closes[0]));
-  for (let i = 1; i < pts.length; i++) ctx.lineTo(X(pts[i][0]), Yp(closes[i]));
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 2;
-  ctx.lineJoin = 'round';
-  ctx.stroke();
+    /* линия цены */
+    ctx.beginPath();
+    ctx.moveTo(X(t0), Yp(closes[0]));
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(X(pts[i][0]), Yp(closes[i]));
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+  }
 
   /* EMA поверх цены + легенда */
   if (ema20) {
@@ -1107,7 +1180,7 @@ function buildRangeBar() {
   for (const r of RANGES) {
     const b = el('button', 'range-btn', r.label);
     b.dataset.range = r.key;
-    if (r.key === '1w') b.title = 'Недельные свечи за 2 года';
+    if (r.title) b.title = r.title;
     b.addEventListener('click', () => {
       if (state.range === r.key) return;
       state.range = r.key;
@@ -1140,11 +1213,31 @@ function buildIndicatorBar() {
     });
     bar.appendChild(b);
   }
+
+  /* переключатель линии/свечей */
+  bar.appendChild(el('span', 'ind-sep'));
+  bar.appendChild(el('span', 'ind-label', 'график:'));
+  for (const st of CHART_STYLES) {
+    const b = el('button', 'ind-btn', st.label);
+    b.title = st.v === 'candles' ? 'Японские свечи (OHLC)' : 'Линия по ценам закрытия';
+    b.dataset.style = st.v;
+    b.addEventListener('click', () => {
+      if (state.chartStyle === st.v) return;
+      state.chartStyle = st.v;
+      saveLS(LS_CHART_STYLE, st.v);
+      updateIndicatorBar();
+      if (state.lastChart) renderChart();
+    });
+    bar.appendChild(b);
+  }
   updateIndicatorBar();
 }
 
 function updateIndicatorBar() {
-  $$('.ind-btn').forEach((b) => b.classList.toggle('active', !!state.indicators[b.dataset.ind]));
+  $$('.ind-btn').forEach((b) => {
+    if (b.dataset.ind) b.classList.toggle('active', !!state.indicators[b.dataset.ind]);
+    else if (b.dataset.style) b.classList.toggle('active', state.chartStyle === b.dataset.style);
+  });
 }
 
 function buildChips() {
@@ -1235,6 +1328,9 @@ function init() {
       if (typeof savedInd[k] === 'boolean') state.indicators[k] = savedInd[k];
     }
   }
+
+  const savedStyle = loadLS(LS_CHART_STYLE, 'candles');
+  state.chartStyle = savedStyle === 'line' || savedStyle === 'candles' ? savedStyle : 'candles';
 
   buildIntervalSelect();
   buildRangeBar();

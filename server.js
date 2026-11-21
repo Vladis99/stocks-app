@@ -13,11 +13,14 @@
  *   Без префикса — Yahoo; если тикер там не найден, автоматически
  *   пробуется МосБиржа и СПБ Биржа (в ответе поле resolved).
  *
+ * Точки графиков: [ts, close, volume, open, high, low].
+ *
+ * Если источник недоступен — API отвечает ошибкой (503), график не строится,
+ * в списке наблюдения тикер помечается как недоступный. Фейковых цен нет.
+ *
  * TLS: у spbexchange.ru сертификаты российского НУЦ, которых нет в
  * стандартных хранилищах Node, поэтому для этого домена проверка
  * сертификата отключена (передаются только публичные котировки).
- *
- * Если все источники недоступны — сервер отдаёт демо-данные (demo: true).
  *
  * Запуск: node server.js   (порт/хост: PORT / HOST)
  */
@@ -56,10 +59,11 @@ const MOEX_LIST_TTL = 10_000;
 const MOEX_SPARK_TTL = 60_000;
 const SPB_LIST_TTL = 15_000;
 
-/* диапазоны графиков */
-const RANGES = ['1d', '1w', '1mo', '6mo', '1y', '5y'];
+/* диапазоны графиков; 4h собирается агрегацией часовых свечей */
+const RANGES = ['1d', '4h', '1w', '1mo', '6mo', '1y', '5y'];
 const YF_RANGE = {
   '1d': { range: '1d', interval: '5m' },
+  '4h': { range: '3mo', interval: '1h' },
   '1w': { range: '2y', interval: '1wk' },
   '1mo': { range: '1mo', interval: '1d' },
   '6mo': { range: '6mo', interval: '1d' },
@@ -68,6 +72,7 @@ const YF_RANGE = {
 };
 const MOEX_RANGE = {
   '1d': { interval: '10', label: '10m', days: null },
+  '4h': { interval: '60', label: '4h', days: 45 },
   '1w': { interval: '7', label: '1wk', days: 760 },
   '1mo': { interval: '24', label: '1d', days: 35 },
   '6mo': { interval: '24', label: '1d', days: 195 },
@@ -84,12 +89,18 @@ function round2(v) { return Math.round(v * 100) / 100; }
 function numOrNull(v) {
   if (v == null || v === '' || v === '-') return null;
   const n = Number(String(v).replace(/\s/g, '').replace(',', '.'));
-  return Number.isFinite(n) && n !== 0 ? n : (n === 0 ? 0 : null);
+  return Number.isFinite(n) ? n : null;
 }
 
 function notFoundErr(msg) {
   const e = new Error(msg);
   e.code = 'NOT_FOUND';
+  return e;
+}
+
+function httpErr(status, message) {
+  const e = new Error(message);
+  e.status = status;
   return e;
 }
 
@@ -147,6 +158,37 @@ function downsample(points, max) {
   return points.filter((_, i) => i % stride === 0 || i === points.length - 1);
 }
 
+/** Агрегация свечей в 4-часовые бакеты: [ts, close, volume, open, high, low]. */
+function aggregate4h(points) {
+  const B = 4 * 3600 * 1000;
+  const out = [];
+  let cur = null;
+  let key = null;
+  for (const p of points) {
+    const k = Math.floor(p[0] / B);
+    if (cur && k === key) {
+      cur[1] = p[1]; /* close последней свечи бакета */
+      cur[2] = (cur[2] != null ? cur[2] : 0) + (p[2] != null ? p[2] : 0);
+      if (p[3] != null) cur[3] = cur[3] != null ? cur[3] : p[3];
+      if (p[4] != null) cur[4] = Math.max(cur[4] != null ? cur[4] : p[4], p[4]);
+      if (p[5] != null) cur[5] = Math.min(cur[5] != null ? cur[5] : p[5], p[5]);
+    } else {
+      if (cur) out.push(cur);
+      key = k;
+      cur = [
+        p[0],
+        p[1],
+        p[2] != null ? p[2] : null,
+        p[3] != null ? p[3] : null,
+        p[4] != null ? p[4] : null,
+        p[5] != null ? p[5] : null,
+      ];
+    }
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
 /* ================================================================
  *  Yahoo Finance
  * ================================================================ */
@@ -169,9 +211,20 @@ function parseYfChart(json) {
   const quote = ((result.indicators || {}).quote || [])[0] || {};
   const closes = quote.close || [];
   const vols = quote.volume || [];
+  const opens = quote.open || [];
+  const highs = quote.high || [];
+  const lows = quote.low || [];
   const points = [];
   for (let i = 0; i < stamps.length; i++) {
-    if (closes[i] != null) points.push([stamps[i] * 1000, closes[i], vols[i] != null ? vols[i] : null]);
+    if (closes[i] == null) continue;
+    points.push([
+      stamps[i] * 1000,
+      closes[i],
+      vols[i] != null ? vols[i] : null,
+      opens[i] != null ? opens[i] : null,
+      highs[i] != null ? highs[i] : null,
+      lows[i] != null ? lows[i] : null,
+    ]);
   }
   return { meta, points };
 }
@@ -191,7 +244,6 @@ async function yahooQuote(ticker) {
 
   const data = {
     source: 'YF',
-    demo: false,
     notFound: false,
     symbol: ticker,
     name: meta.longName || meta.shortName || ticker,
@@ -290,7 +342,7 @@ async function moexFind(ticker) {
 
 function parseMoexTime(s) {
   if (!s) return Date.now();
-  const t = Date.parse(String(s).replace(' ', 'T') + (String(s).length <= 10 ? 'T00:00:00' : '') + '+03:00');
+  const t = Date.parse(String(s).replace(' ', 'T') + '+03:00');
   return Number.isFinite(t) ? t : Date.now();
 }
 
@@ -332,7 +384,16 @@ function moexDayCandidates() {
   });
 }
 
-/** Свечи МосБиржи: точки [ts, close, volume]. */
+const MOEX_CANDLE_MAP = (r) => [
+  parseMoexTime(r.begin),
+  Number(r.close),
+  numOrNull(r.volume),
+  Number(r.open),
+  Number(r.high),
+  Number(r.low),
+];
+
+/** Свечи МосБиржи: точки [ts, close, volume, open, high, low]. */
 async function moexCandles(ticker, range) {
   const cfg = MOEX_RANGE[range] || MOEX_RANGE['1mo'];
 
@@ -347,22 +408,20 @@ async function moexCandles(ticker, range) {
         return [d1, d2];
       })();
 
-  // акции/фонды: путь без борда покрывает и TQBR, и TQTF
+  /* акции/фонды: путь без борда покрывает и TQBR, и TQTF */
   for (const from of candidates) {
     const url = issUrl(`/iss/engines/stock/markets/shares/securities/${encodeURIComponent(ticker)}/candles.json?iss.meta=off&interval=${cfg.interval}&from=${fmtYmd(from)}`);
-    const json = await getJSON(url).catch(() => null);
-    const rows = json ? zipIss(json.candles) : [];
-    if (rows.length) {
-      return rows.map((r) => [parseMoexTime(r.begin), Number(r.close), numOrNull(r.volume)]);
-    }
+    const json = await getJSON(url);
+    const rows = zipIss(json.candles);
+    if (rows.length) return rows.map(MOEX_CANDLE_MAP);
   }
 
-  // индексы: отдельный рынок
+  /* индексы: отдельный рынок */
   for (const from of candidates.slice(0, 2)) {
     const url = issUrl(`/iss/engines/stock/markets/index/boards/SNDX/securities/${encodeURIComponent(ticker)}/candles.json?iss.meta=off&interval=${cfg.interval}&from=${fmtYmd(from)}`);
-    const json = await getJSON(url).catch(() => null);
-    const rows = json ? zipIss(json.candles) : [];
-    if (rows.length) return rows.map((r) => [parseMoexTime(r.begin), Number(r.close), null]);
+    const json = await getJSON(url);
+    const rows = zipIss(json.candles);
+    if (rows.length) return rows.map(MOEX_CANDLE_MAP);
   }
   return [];
 }
@@ -421,7 +480,6 @@ async function moexQuote(ticker) {
   const spark = await moexSpark(ticker).catch(() => []);
   return {
     source: 'MOEX',
-    demo: false,
     notFound: false,
     symbol: 'MOEX:' + ticker,
     name: s.SHORTNAME || s.SECNAME || ticker,
@@ -443,7 +501,8 @@ async function moexQuote(ticker) {
 async function moexHistory(ticker, range) {
   const points = await moexCandles(ticker, range);
   let meta = {};
-  try { meta = await moexQuote(ticker); } catch { /* мета опциональна */ }
+  try { meta = await moexQuote(ticker); }
+  catch (err) { if (err.code === 'NOT_FOUND') throw err; }
   return {
     points,
     currency: meta.currency != null ? meta.currency : 'RUB',
@@ -457,38 +516,48 @@ async function moexHistory(ticker, range) {
   };
 }
 
-const MOEX_SEARCH_TYPES = new Set(['common_share', 'preferred_share', 'depositary_receipt', 'stock_index']);
-
+/**
+ * Поиск МосБиржи: запрос ISS по коду + локальный поиск по коду
+ * и названию в кэше бордов (ловит индексы вида IMOEX2 с типом
+ * stock_index_eq, которые не проходит фильтр типов ISS).
+ */
 async function moexSearch(q) {
   const out = [];
   const seen = new Set();
+  const nq = String(q).trim().toLowerCase();
 
-  // 1) поиск ISS по коду
+  const push = (secid, name, type) => {
+    const symbol = 'MOEX:' + secid;
+    if (seen.has(symbol)) return;
+    seen.add(symbol);
+    out.push({ symbol, name, exchange: 'МосБиржа', type });
+  };
+
+  /* 1) поиск ISS */
   try {
     const json = await getJSON(issUrl(`/iss/securities.json?q=${encodeURIComponent(q)}&iss.meta=off`));
     for (const r of zipIss(json.securities)) {
-      if (seen.has(r.secid)) continue;
-      const okType = MOEX_SEARCH_TYPES.has(r.type) || String(r.type || '').startsWith('exchange_traded_fund');
+      const t = String(r.type || '');
+      const okType = MOEX_SEARCH_TYPES.has(t)
+        || t.startsWith('exchange_traded_fund')
+        || (t.startsWith('stock_index') && !t.endsWith('_pf'));
       if (!okType || r.is_traded === 0) continue;
-      seen.add(r.secid);
-      out.push({ symbol: 'MOEX:' + r.secid, name: r.shortname || r.name || r.secid, exchange: 'МосБиржа', type: r.type });
+      push(r.secid, r.shortname || r.name || r.secid, t);
       if (out.length >= 6) return out;
     }
-  } catch { /* сеть — попробуем локальный поиск */ }
+  } catch { /* сеть — попробуем локально */ }
 
-  // 2) локальный поиск по названиям (ISS q= ищет в основном по коду)
-  const nq = q.trim().toLowerCase();
-  if (nq && /[а-яё]/i.test(nq)) {
+  /* 2) локальный поиск по коду и названию */
+  if (nq) {
+    const uq = nq.toUpperCase();
     for (const b of MOEX_BOARDS) {
       const list = await moexBoardList(b).catch(() => null);
       if (!list) continue;
       for (const [secid, { s }] of list) {
-        if (seen.has(secid)) continue;
         const nm = String(s.SHORTNAME || '').toLowerCase();
         const fn = String(s.SECNAME || '').toLowerCase();
-        if (nm.includes(nq) || fn.includes(nq)) {
-          seen.add(secid);
-          out.push({ symbol: 'MOEX:' + secid, name: s.SHORTNAME || s.SECNAME || secid, exchange: 'МосБиржа', type: b.kind === 'index' ? 'stock_index' : 'share' });
+        if (secid.toUpperCase().includes(uq) || nm.includes(nq) || fn.includes(nq)) {
+          push(secid, s.SHORTNAME || s.SECNAME || secid, b.kind === 'index' ? 'stock_index' : 'common_share');
           if (out.length >= 6) return out;
         }
       }
@@ -496,6 +565,8 @@ async function moexSearch(q) {
   }
   return out;
 }
+
+const MOEX_SEARCH_TYPES = new Set(['common_share', 'preferred_share', 'depositary_receipt', 'stock_index']);
 
 /* ================================================================
  *  СПБ Биржа — публичный API сайта
@@ -554,7 +625,6 @@ async function spbQuote(ticker) {
   return {
     source: 'SPB',
     priceSource: 'SPB',
-    demo: false,
     notFound: false,
     symbol: 'SPB:' + ticker,
     kind,
@@ -622,10 +692,13 @@ async function spbFallbackSpark(ticker, kind) {
 /** История для СПБ-тикера: рос. бумаги — свечи МосБиржи, иностранные — Yahoo. */
 async function spbHistory(ticker, range) {
   ticker = String(ticker).toUpperCase();
-  const rus = await spbList('rus').catch(() => null);
-  if (rus && rus.has(ticker)) {
-    const data = await moexHistory(ticker, range);
-    return { ...data, chartSource: 'МосБиржа (та же бумага)' };
+  let rus = null;
+  try { rus = await spbList('rus'); } catch { /* СПБ недоступен — пробуем МосБиржу */ }
+  if ((rus && rus.has(ticker)) || rus == null) {
+    try {
+      const data = await moexHistory(ticker, range);
+      if (data.points.length) return { ...data, chartSource: 'МосБиржа (та же бумага)' };
+    } catch { /* нет на МосБирже — дальше */ }
   }
   const data = await yahooHistory(ticker, range);
   return { ...data, chartSource: 'Yahoo Finance (та же бумага, USD)' };
@@ -654,139 +727,6 @@ async function spbSearch(q) {
 }
 
 /* ================================================================
- *  Демо-данные (когда все источники недоступны)
- * ================================================================ */
-
-const DEMO = {
-  'AAPL': { name: 'Apple Inc.', currency: 'USD', base: 232.5, exchange: 'NasdaqGS' },
-  'MSFT': { name: 'Microsoft Corporation', currency: 'USD', base: 428.1, exchange: 'NasdaqGS' },
-  'NVDA': { name: 'NVIDIA Corporation', currency: 'USD', base: 145.3, exchange: 'NasdaqGS' },
-  'TSLA': { name: 'Tesla, Inc.', currency: 'USD', base: 352.6, exchange: 'NasdaqGS' },
-  'GOOGL': { name: 'Alphabet Inc.', currency: 'USD', base: 178.4, exchange: 'NasdaqGS' },
-  'AMZN': { name: 'Amazon.com, Inc.', currency: 'USD', base: 205.7, exchange: 'NasdaqGS' },
-  'SBER': { name: 'Сбербанк', currency: 'RUB', base: 287.7, exchange: 'МосБиржа (демо)' },
-  'GAZP': { name: 'Газпром', currency: 'RUB', base: 106.5, exchange: 'МосБиржа (демо)' },
-  'LKOH': { name: 'ЛУКОЙЛ', currency: 'RUB', base: 6894.0, exchange: 'МосБиржа (демо)' },
-  'IMOEX': { name: 'Индекс МосБиржи', currency: null, base: 2353.0, exchange: 'МосБиржа (демо)' },
-  '^GSPC': { name: 'S&P 500', currency: 'USD', base: 5902.0, exchange: 'SNP' },
-  'BTC-USD': { name: 'Bitcoin / USD', currency: 'USD', base: 97500.0, exchange: 'CCC' },
-};
-
-function hash32(s) {
-  let h = 2166136261;
-  for (const ch of String(s)) {
-    h ^= ch.codePointAt(0);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
-}
-
-function mulberry32(seed) {
-  let a = seed >>> 0;
-  return function () {
-    a |= 0; a = (a + 0x6D2B79F5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-function demoBase(parsed) {
-  const t = parsed.ticker;
-  const known = DEMO[t];
-  if (parsed.source === 'MOEX') {
-    return known || { name: t, currency: 'RUB', base: 50 + (hash32(t) % 500), exchange: 'МосБиржа (демо)' };
-  }
-  if (parsed.source === 'SPB') {
-    return known
-      ? { ...known, exchange: 'СПБ Биржа (демо)' }
-      : { name: t, currency: 'USD', base: 20 + (hash32(t) % 400), exchange: 'СПБ Биржа (демо)' };
-  }
-  if (known) return known;
-  const r = mulberry32(hash32(t))();
-  return { name: t, currency: 'USD', base: 20 + Math.floor(r * 480), exchange: 'DEMO' };
-}
-
-function demoQuote(raw) {
-  const rawUp = String(raw).toUpperCase();
-  const parsed = parseSymbol(rawUp);
-  const info = demoBase(parsed);
-  const bucket = Math.floor(Date.now() / 30_000);
-  const rnd = mulberry32(hash32(parsed.ticker) ^ bucket);
-  const price = round2(info.base * (1 + (rnd() - 0.5) * 0.04));
-  const previousClose = round2(info.base * (1 + (rnd() - 0.5) * 0.05));
-  const change = round2(price - previousClose);
-  const now = Date.now();
-  const n = 48;
-  const span = 6.5 * 3600 * 1000;
-  let v = previousClose;
-  const spark = [];
-  for (let i = 0; i < n; i++) {
-    v *= 1 + (rnd() - 0.5) * 0.012;
-    spark.push([now - span + (i * span) / n, round2(v), null]);
-  }
-  spark.push([now, price, null]);
-  return {
-    source: parsed.source,
-    demo: true,
-    notFound: false,
-    symbol: rawUp,
-    name: info.name,
-    fullName: info.name,
-    exchange: info.exchange,
-    currency: info.currency != null ? info.currency : null,
-    price,
-    previousClose,
-    change,
-    changePercent: previousClose ? round2((change / previousClose) * 100) : null,
-    dayHigh: round2(price * 1.008),
-    dayLow: round2(price * 0.992),
-    volume: Math.floor(1e6 + rnd() * 4e7),
-    marketTime: now,
-    spark,
-  };
-}
-
-function demoHistory(raw, range) {
-  const rawUp = String(raw).toUpperCase();
-  const parsed = parseSymbol(rawUp);
-  const info = demoBase(parsed);
-  const cfg = MOEX_RANGE[range] || MOEX_RANGE['1mo'];
-  const days = cfg.days != null ? cfg.days : 30;
-  const n = Math.min(400, Math.max(80, days * 2));
-  const rnd = mulberry32(hash32(parsed.ticker + '|' + range) ^ Math.floor(Date.now() / 60_000));
-  const end = Date.now();
-  const span = days * 24 * 3600 * 1000;
-  const vol = 0.02 * Math.sqrt(days / 60 + 0.2);
-  const q = demoQuote(rawUp);
-  const raw0 = [q.price != null ? q.price : info.base];
-  for (let i = 1; i < n; i++) raw0.push(raw0[i - 1] * (1 - (rnd() - 0.5) * vol));
-  const points = raw0
-    .map((val, i) => [end - (span / (n - 1)) * i, round2(val), Math.floor(1e5 + rnd() * 5e6)])
-    .reverse();
-  return {
-    points,
-    currency: info.currency != null ? info.currency : null,
-    name: info.name,
-    exchange: info.exchange,
-    price: q.price,
-    previousClose: q.previousClose,
-    dayHigh: q.dayHigh,
-    dayLow: q.dayLow,
-    volume: q.volume,
-  };
-}
-
-function demoSearch(q) {
-  const nq = String(q).trim().toLowerCase();
-  if (!nq) return [];
-  return Object.entries(DEMO)
-    .filter(([s, d]) => s.toLowerCase().includes(nq) || String(d.name).toLowerCase().includes(nq))
-    .slice(0, 6)
-    .map(([s, d]) => ({ symbol: s, name: d.name, exchange: d.exchange.replace(' (демо)', ''), type: 'EQUITY' }));
-}
-
-/* ================================================================
  *  Единая выдача котировок и историй
  * ================================================================ */
 
@@ -802,7 +742,7 @@ async function getQuote(raw) {
     } catch (err) {
       if (err.code === 'NOT_FOUND') return { symbol: rawUp, notFound: true };
       log(`МосБиржа недоступна для ${rawUp}: ${err.message}`);
-      return demoQuote(rawUp);
+      return { symbol: rawUp, unavailable: true, source: 'MOEX', exchange: 'МосБиржа' };
     }
   }
 
@@ -814,7 +754,7 @@ async function getQuote(raw) {
     } catch (err) {
       if (err.code === 'NOT_FOUND') return { symbol: rawUp, notFound: true };
       log(`СПБ Биржа недоступна для ${rawUp}: ${err.message}`);
-      return demoQuote(rawUp);
+      return { symbol: rawUp, unavailable: true, source: 'SPB', exchange: 'СПБ Биржа' };
     }
   }
 
@@ -851,7 +791,9 @@ async function getQuote(raw) {
         log(`СПБ Биржа недоступна для ${rawUp}: ${e3.message}`);
       }
     }
-    if (sawNetworkIssue) return demoQuote(rawUp);
+    if (sawNetworkIssue) {
+      return { symbol: rawUp, unavailable: true, source: 'YF', exchange: 'Yahoo Finance' };
+    }
     return { symbol: rawUp, notFound: true };
   }
 }
@@ -859,51 +801,103 @@ async function getQuote(raw) {
 async function getHistory(raw, range) {
   const rawUp = String(raw).toUpperCase();
   const parsed = parseSymbol(rawUp);
-  const rng = RANGES.includes(range) ? range : '1mo';
+  const rng = RANGES.includes(range) ? range : '4h';
 
+  const canonical = rng === '4h' ? '4h' : null;
+
+  /* ---- МосБиржа ---- */
   if (parsed.source === 'MOEX') {
     try {
       const data = await moexHistory(parsed.ticker, rng);
-      return { symbol: rawUp, range: rng, interval: (MOEX_RANGE[rng] || MOEX_RANGE['1mo']).label, demo: false, chartSource: 'MOEX ISS', ...data };
+      if (rng === '4h') data.points = aggregate4h(data.points);
+      return {
+        symbol: rawUp, range: rng,
+        interval: canonical || (MOEX_RANGE[rng] || MOEX_RANGE['1mo']).label,
+        chartSource: 'MOEX ISS',
+        ...data,
+      };
     } catch (err) {
+      if (err.code === 'NOT_FOUND') {
+        const nf = notFoundErr(`Тикер ${rawUp} не найден`);
+        nf.status = 404;
+        throw nf;
+      }
       log(`Свечи МосБиржи недоступны для ${rawUp}: ${err.message}`);
-      return { symbol: rawUp, range: rng, interval: (MOEX_RANGE[rng]).label, demo: true, chartSource: 'Демо', ...demoHistory(rawUp, rng) };
+      throw httpErr(503, `МосБиржа (ISS) недоступна: ${err.message}`);
     }
   }
 
+  /* ---- СПБ Биржа ---- */
   if (parsed.source === 'SPB') {
     try {
       const data = await spbHistory(parsed.ticker, rng);
-      const interval = (await spbList('rus')).has(parsed.ticker)
-        ? (MOEX_RANGE[rng] || MOEX_RANGE['1mo']).label
-        : (YF_RANGE[rng] || YF_RANGE['1mo']).interval;
-      return { symbol: rawUp, range: rng, interval, demo: false, ...data };
+      if (rng === '4h') data.points = aggregate4h(data.points);
+      const isRus = String(data.chartSource || '').indexOf('МосБиржа') >= 0;
+      return {
+        symbol: rawUp, range: rng,
+        interval: canonical
+          || (isRus ? (MOEX_RANGE[rng] || MOEX_RANGE['1mo']).label : (YF_RANGE[rng] || YF_RANGE['1mo']).interval),
+        ...data,
+      };
     } catch (err) {
+      if (err.code === 'NOT_FOUND') {
+        const nf = notFoundErr(`Тикер ${rawUp} не найден`);
+        nf.status = 404;
+        throw nf;
+      }
       log(`История для ${rawUp} недоступна: ${err.message}`);
-      return { symbol: rawUp, range: rng, interval: (MOEX_RANGE[rng]).label, demo: true, chartSource: 'Демо', ...demoHistory(rawUp, rng) };
+      throw httpErr(503, `Источники для ${rawUp} недоступны: ${err.message}`);
     }
   }
 
+  /* ---- Yahoo (с запасными источниками) ---- */
+  let origNotFound = false;
+  let origMsg = '';
   try {
     const data = await yahooHistory(parsed.ticker, rng);
-    return { symbol: rawUp, range: rng, interval: (YF_RANGE[rng] || YF_RANGE['1mo']).interval, demo: false, chartSource: 'Yahoo Finance', ...data };
+    if (rng === '4h') data.points = aggregate4h(data.points);
+    return {
+      symbol: rawUp, range: rng,
+      interval: canonical || (YF_RANGE[rng] || YF_RANGE['1mo']).interval,
+      chartSource: 'Yahoo Finance',
+      ...data,
+    };
   } catch (err) {
-    if (err.code === 'NOT_FOUND') {
-      try {
-        const data = await moexHistory(parsed.ticker, rng);
-        return { symbol: rawUp, range: rng, interval: (MOEX_RANGE[rng]).label, demo: false, chartSource: 'MOEX ISS', resolved: 'MOEX:' + parsed.ticker, ...data };
-      } catch { /* дальше */ }
-      try {
-        const data = await spbHistory(parsed.ticker, rng);
-        return { symbol: rawUp, range: rng, demo: false, chartSource: data.chartSource, resolved: 'SPB:' + parsed.ticker, ...data };
-      } catch { /* дальше */ }
-      const nf = notFoundErr(`Тикер ${rawUp} не найден`);
-      nf.status = 404;
-      throw nf;
-    }
+    origNotFound = err.code === 'NOT_FOUND';
+    origMsg = err.message;
     log(`Yahoo недоступен для ${rawUp}: ${err.message}`);
-    return { symbol: rawUp, range: rng, interval: (YF_RANGE[rng] || YF_RANGE['1mo']).interval, demo: true, chartSource: 'Демо', ...demoHistory(rawUp, rng) };
+    /* та же бумага может торговаться на МосБирже или СПБ */
+    try {
+      const data = await moexHistory(parsed.ticker, rng);
+      if (data.points.length) {
+        if (rng === '4h') data.points = aggregate4h(data.points);
+        return {
+          symbol: rawUp, range: rng,
+          interval: canonical || (MOEX_RANGE[rng] || MOEX_RANGE['1mo']).label,
+          chartSource: 'MOEX ISS',
+          resolved: 'MOEX:' + parsed.ticker,
+          ...data,
+        };
+      }
+    } catch { /* дальше */ }
+    try {
+      const data = await spbHistory(parsed.ticker, rng);
+      if (rng === '4h') data.points = aggregate4h(data.points);
+      return {
+        symbol: rawUp, range: rng,
+        interval: canonical || (YF_RANGE[rng] || YF_RANGE['1mo']).interval,
+        chartSource: data.chartSource,
+        resolved: 'SPB:' + parsed.ticker,
+        ...data,
+      };
+    } catch { /* дальше */ }
   }
+  if (origNotFound) {
+    const nf = notFoundErr(`Тикер ${rawUp} не найден`);
+    nf.status = 404;
+    throw nf;
+  }
+  throw httpErr(503, `Yahoo Finance недоступен: ${origMsg}`);
 }
 
 async function searchAll(q) {
@@ -922,7 +916,6 @@ async function searchAll(q) {
     items.push(it);
     if (items.length >= 10) break;
   }
-  if (!items.length) return demoSearch(q);
   return items;
 }
 
@@ -960,7 +953,7 @@ async function handleApi(u, res) {
   if (chartMatch) {
     const raw = decodeURIComponent(chartMatch[1]);
     try {
-      const data = await getHistory(raw, u.searchParams.get('range') || '1mo');
+      const data = await getHistory(raw, u.searchParams.get('range') || '4h');
       return sendJSON(res, 200, data);
     } catch (err) {
       return sendJSON(res, err.status || 404, { error: err.message || 'Не найдено' });
@@ -1021,5 +1014,5 @@ server.on('error', (e) => {
 
 server.listen(PORT, HOST, () => {
   log(`Stocks App запущен: http://${HOST}:${PORT}`);
-  log('Источники: Yahoo Finance · МосБиржа (ISS) · СПБ Биржа; при недоступности — демо-режим.');
+  log('Источники: Yahoo Finance · МосБиржа (ISS) · СПБ Биржа.');
 });
