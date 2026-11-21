@@ -303,7 +303,7 @@ function roundRect(ctx, x, y, w, h, r) {
 
 function drawSpark(canvas, points, up) {
   if (!points || points.length < 2) return;
-  const W = 92, H = 26;
+  const W = 80, H = 22;
   const ctx = setupCanvas(canvas, W, H);
   const vals = points.map((p) => p[1]);
   let min = Math.min(...vals), max = Math.max(...vals);
@@ -770,7 +770,6 @@ async function refreshNow() {
     $('#lastUpdate').textContent = 'обновлено ' + new Date().toLocaleTimeString('ru-RU');
     if (state.selected && state.lastChart) {
       renderDetailHeader(state.lastChart);
-      renderDetailMeta(state.lastChart);
     }
   } catch (err) {
     state.online = false;
@@ -887,8 +886,6 @@ function openDetail(symbol) {
   $('#detailName').textContent = '';
   $('#detailPrice').textContent = '…';
   $('#detailChange').textContent = '';
-  $('#detailMeta').textContent = '';
-  $('#analyticsBlock').hidden = true;
   state.lastChart = null;
   state.lastInd = null;
   updateRangeBar();
@@ -930,8 +927,6 @@ async function loadChart() {
     status.hidden = true;
     renderChart();
     renderDetailHeader(r);
-    renderDetailMeta(r);
-    renderAnalytics(r);
     if (state.cutOpen) showCut(); /* пересчёт разреза под новый таймфрейм */
   } catch (err) {
     status.textContent = 'График недоступен: ' + err.message;
@@ -976,115 +971,6 @@ function renderDetailHeader(r) {
   const up = change >= 0;
   changeEl.className = 'pill ' + (up ? 'up' : 'down');
   changeEl.textContent = `${signedFmt(change, currency)}  ${pctFmt(pct)}`;
-}
-
-function renderDetailMeta(r) {
-  const q = state.quotes.get(state.selected);
-  const cur = q && q.currency !== undefined ? q.currency : r.currency;
-  const prevClose = q ? q.previousClose : r.previousClose;
-  let dayRange = '—';
-  const lo = q ? q.dayLow : r.dayLow;
-  const hi = q ? q.dayHigh : r.dayHigh;
-  if (lo != null && hi != null) dayRange = `${priceFmt(lo, cur)} — ${priceFmt(hi, cur)}`;
-
-  const items = [
-    ['Пред. закрытие', priceFmt(prevClose, cur)],
-    ['Дн. диапазон', dayRange],
-    ['Объём', volumeFmt(q ? q.volume : r.volume)],
-    ['Биржа', (q && q.exchange) || r.exchange || '—'],
-    ['Валюта', cur != null ? cur : 'пункты'],
-    ['Источник', q && q.unavailable ? 'недоступен' : sourceLabel(q || r)],
-  ];
-  if (r.chartSource) items.push(['Свечи графика', r.chartSource]);
-
-  const box = $('#detailMeta');
-  box.textContent = '';
-  for (const [k, v] of items) {
-    const d = el('div', 'meta-item');
-    d.appendChild(el('span', 'meta-k', k));
-    d.appendChild(el('span', 'meta-v', v));
-    box.appendChild(d);
-  }
-}
-
-/* ---------- Аналитика за период ---------- */
-
-function renderAnalytics(r) {
-  const box = $('#analyticsBlock');
-  const pts = r.points;
-  if (!pts || pts.length < 5) { box.hidden = true; return; }
-  box.hidden = false;
-
-  const closes = pts.map((p) => p[1]);
-  const vols = pts.map((p) => (p.length > 2 ? p[2] : null));
-  const hasVol = vols.some((v) => v != null && v > 0);
-  const first = closes[0];
-  const last = closes[closes.length - 1];
-  const periodPct = first ? (last / first - 1) * 100 : 0;
-
-  let min = Infinity, max = -Infinity;
-  for (const p of pts) {
-    const c = p[1];
-    if (c < min) min = c;
-    if (c > max) max = c;
-    if (p.length > 5 && p[4] != null && p[5] != null) {
-      if (p[4] > max) max = p[4];
-      if (p[5] < min) min = p[5];
-    }
-  }
-
-  /* доходности и волатильность */
-  const rets = [];
-  for (let i = 1; i < closes.length; i++) {
-    if (closes[i - 1] > 0) rets.push(closes[i] / closes[i - 1] - 1);
-  }
-  let annVol = null;
-  if (rets.length >= 5) {
-    const mean = rets.reduce((a, b) => a + b, 0) / rets.length;
-    const variance = rets.reduce((a, b) => a + (b - mean) ** 2, 0) / rets.length;
-    const sd = Math.sqrt(variance);
-    const minutes = ({ '5m': 5, '10m': 10, '15m': 15, '30m': 30, '60m': 60, '1h': 60, '4h': 240 })[r.interval] || null;
-    const perYear = ({ '1d': 252, '1wk': 52, '1mo': 12 })[r.interval] || (minutes ? 252 * (390 / minutes) : 252);
-    annVol = sd * Math.sqrt(perYear) * 100;
-  }
-
-  /* SMA20 */
-  let sma20 = null;
-  if (closes.length >= 20) {
-    const last20 = closes.slice(-20);
-    sma20 = last20.reduce((a, b) => a + b, 0) / 20;
-  }
-
-  const posInRange = max > min ? ((last - min) / (max - min)) * 100 : 50;
-
-  let avgVol = null;
-  if (hasVol) {
-    const vv = vols.filter((v) => v != null && v > 0);
-    avgVol = vv.reduce((a, b) => a + b, 0) / vv.length;
-  }
-
-  const upPeriod = periodPct >= 0;
-  const items = [
-    ['Изм. за период', pctFmt(periodPct), upPeriod ? 'up' : 'down'],
-    ['Минимум / Максимум', `${numFull(min)} / ${numFull(max)}`, ''],
-    ['Позиция в диапазоне', Math.round(posInRange) + ' %', ''],
-    ['Волатильность (годовая)', annVol != null ? '≈ ' + numFull(annVol) + ' %' : '—', ''],
-  ];
-  if (sma20 != null) {
-    items.push(['SMA20', `${numFull(sma20)} · ${last >= sma20 ? 'выше' : 'ниже'}`, last >= sma20 ? 'up' : 'down']);
-  }
-  if (avgVol != null) {
-    items.push(['Средний объём', volumeFmt(avgVol), '']);
-  }
-
-  const boxRow = $('#analyticsRow');
-  boxRow.textContent = '';
-  for (const [k, v, cls] of items) {
-    const d = el('div', 'meta-item' + (cls ? ' ' + cls : ''));
-    d.appendChild(el('span', 'meta-k', k));
-    d.appendChild(el('span', 'meta-v', v));
-    boxRow.appendChild(d);
-  }
 }
 
 /* ---------- Авторазрез: сводка индикаторов по текущему графику ---------- */
@@ -2032,27 +1918,19 @@ function bindEvents() {
     if (state.chartGeom) renderChart();
   });
 
-  /* зум колесом вокруг курсора */
+  /* зум колесом: окно прижато вправо — к последней свече */
   canvas.addEventListener('wheel', (e) => {
-    if (!state.lastChart || !state.chartGeom) return;
+    if (!state.lastChart) return;
     e.preventDefault();
     const full = state.lastChart.points;
     if (full.length < 20) return;
     const base = state.view || [0, full.length];
     const count = base[1] - base[0];
-    const g = state.chartGeom;
-    const rect = canvas.getBoundingClientRect();
-    const d = geomToData(g, e.clientX - rect.left, e.clientY - rect.top);
-    let idxCursor = full.findIndex((p) => p[0] >= d.t);
-    if (idxCursor < 0) idxCursor = full.length - 1;
-    idxCursor = Math.max(base[0], Math.min(base[1] - 1, idxCursor));
     const factor = e.deltaY > 0 ? 1.25 : 0.8;
     let newCount = Math.round(count * factor);
     newCount = Math.max(15, Math.min(full.length, newCount));
-    const rel = count > 0 ? (idxCursor - base[0]) / count : 0.5;
-    let ni0 = Math.round(idxCursor - rel * newCount);
-    ni0 = Math.max(0, Math.min(ni0, full.length - newCount));
-    state.view = newCount >= full.length && ni0 <= 0 ? null : [ni0, ni0 + newCount];
+    const ni0 = Math.max(0, full.length - newCount);
+    state.view = newCount >= full.length ? null : [ni0, ni0 + newCount];
     hover.idx = null;
     renderChart();
   }, { passive: false });

@@ -124,7 +124,7 @@ main.with-detail { max-width: 1560px; }
 
 @media (min-width: 1080px) {
   main.with-detail {
-    grid-template-columns: minmax(560px, 820px) 1fr;
+    grid-template-columns: minmax(420px, 540px) 1fr;
     align-items: start;
   }
   main.with-detail .detail {
@@ -218,7 +218,7 @@ main.with-detail { max-width: 1560px; }
 table.watch {
   width: 100%;
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: 12.5px;
 }
 
 table.watch th {
@@ -228,13 +228,13 @@ table.watch th {
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--muted);
-  padding: 7px 9px;
+  padding: 6px 8px;
   border-bottom: 1px solid var(--border);
   white-space: nowrap;
 }
 
 table.watch td {
-  padding: 6px 9px;
+  padding: 5px 8px;
   border-bottom: 1px solid rgba(31, 42, 61, 0.55);
   white-space: nowrap;
 }
@@ -251,7 +251,7 @@ table.watch tbody tr:last-child td { border-bottom: none; }
 
 tr.group-head td {
   background: #0d1522;
-  padding: 7px 9px 6px;
+  padding: 6px 8px 5px;
   border-bottom: 1px solid var(--border);
   font-size: 11px;
   font-weight: 700;
@@ -347,7 +347,7 @@ tr.row-error { cursor: default; opacity: 0.65; }
   border-color: rgba(167, 139, 250, 0.4);
 }
 
-.col-name { color: #c3ccda; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+.col-name { color: #c3ccda; max-width: 170px; overflow: hidden; text-overflow: ellipsis; }
 td.price { font-weight: 600; }
 
 .up { color: var(--green); }
@@ -562,7 +562,6 @@ button.rm:hover { color: var(--red); background: rgba(239, 68, 68, 0.12); }
   letter-spacing: 0.07em;
   color: var(--muted);
 }
-#analyticsBlock .meta-row { padding-top: 0; }
 
 /* ---------- Авторазрез ---------- */
 
