@@ -175,7 +175,7 @@ const RANGES = [
 
 const INDICATOR_DEFS = [
   { key: 'volume', label: 'Объём', title: 'Гистограмма объёма торгов' },
-  { key: 'rsi', label: 'RSI', title: 'Индекс относительной силы (период 14)' },
+  { key: 'rsi', label: 'RSI', title: 'Индекс относительной силы (период 22)' },
   { key: 'macd', label: 'MACD', title: 'MACD (12, 26, 9): линия, сигнальная, гистограмма' },
   { key: 'ema', label: 'EMA', title: 'EMA 20 и EMA 50 поверх цены' },
 ];
@@ -233,7 +233,7 @@ function calcEMA(closes, period) {
   return out;
 }
 
-function calcRSI(closes, period = 14) {
+function calcRSI(closes, period = 22) {
   const out = new Array(closes.length).fill(null);
   if (closes.length <= period) return out;
   let gains = 0, losses = 0;
@@ -985,7 +985,7 @@ function analyzeSeries(points, interval) {
   const i = n - 1;
   const last = closes[i];
 
-  const rsi = calcRSI(closes, 14);
+  const rsi = calcRSI(closes, 22);
   const ema20 = calcEMA(closes, 20);
   const ema50 = calcEMA(closes, 50);
   const sma20 = closes.slice(-20).reduce((a, b) => a + b, 0) / 20;
@@ -1034,7 +1034,7 @@ function analyzeSeries(points, interval) {
   }
 
   const rows = [
-    ['RSI(14)', rsiText, rsiCls],
+    ['RSI(22)', rsiText, rsiCls],
     ['Цена vs EMA20', `${numFull(ema20[i])} · ${above20 ? 'выше' : 'ниже'}`, above20 ? 'up' : 'down'],
     ['Цена vs EMA50', `${numFull(ema50[i])} · ${above50 ? 'выше' : 'ниже'}`, above50 ? 'up' : 'down'],
     ['SMA20', `${numFull(sma20)} · ${aboveSma ? 'выше' : 'ниже'}`, aboveSma ? 'up' : 'down'],
@@ -1321,7 +1321,7 @@ function renderChart() {
   /* индикаторы: полный расчёт, срез под окно */
   const ema20F = ind.ema ? calcEMA(closesFull, 20) : null;
   const ema50F = ind.ema ? calcEMA(closesFull, 50) : null;
-  const rsiF = ind.rsi ? calcRSI(closesFull, 14) : null;
+  const rsiF = ind.rsi ? calcRSI(closesFull, 22) : null;
   const macdF = ind.macd ? calcMACD(closesFull, 12, 26, 9) : null;
   const ema20 = ema20F ? ema20F.slice(i0, i1) : null;
   const ema50 = ema50F ? ema50F.slice(i0, i1) : null;
@@ -1613,7 +1613,7 @@ function renderChart() {
   /* RSI */
   if (rsi) {
     const h = paneDefs.find((p) => p.id === 'rsi').h;
-    paneFrame(ctx, W, pad, paneY, 'RSI 14');
+    paneFrame(ctx, W, pad, paneY, 'RSI 22');
     const top = paneY + 13;
     const bottom = paneY + h - 13;
     const Yr = (v) => top + (1 - v / 100) * (bottom - top);
