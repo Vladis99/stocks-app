@@ -402,7 +402,7 @@ function renderWatchlist() {
 function buildGroupHead(g, count) {
   const tr = el('tr', 'group-head');
   const td = el('td');
-  td.colSpan = 8;
+  td.colSpan = 9;
   td.appendChild(el('span', 'group-title', g.label));
   td.appendChild(el('span', 'group-count', String(count)));
   tr.appendChild(td);
@@ -440,6 +440,7 @@ function buildRow(symbol, q) {
     tr.appendChild(el('td', 'num muted', '—'));
     tr.appendChild(el('td', 'num muted', '—'));
     tr.appendChild(el('td', 'col-spark'));
+    tr.appendChild(el('td', 'col-spark'));
   } else if (q.notFound) {
     tr.classList.add('row-error');
     tr.appendChild(el('td', 'col-name muted', 'Тикер не найден'));
@@ -448,6 +449,7 @@ function buildRow(symbol, q) {
     tr.appendChild(el('td', 'num muted', '—'));
     tr.appendChild(el('td', 'num muted', '—'));
     tr.appendChild(el('td', 'col-spark'));
+    tr.appendChild(el('td', 'col-spark'));
   } else if (q.unavailable) {
     tr.classList.add('row-error');
     tr.appendChild(el('td', 'col-name muted', 'Источник недоступен'));
@@ -455,6 +457,7 @@ function buildRow(symbol, q) {
     tr.appendChild(el('td', 'num muted', '—'));
     tr.appendChild(el('td', 'num muted', '—'));
     tr.appendChild(el('td', 'num muted', '—'));
+    tr.appendChild(el('td', 'col-spark'));
     tr.appendChild(el('td', 'col-spark'));
   } else {
     const up = (q.change != null ? q.change : 0) >= 0;
@@ -480,9 +483,17 @@ function buildRow(symbol, q) {
 
     const tdSpark = el('td', 'col-spark');
     const cv = el('canvas');
+    cv.title = 'Динамика за торговую сессию';
     tdSpark.appendChild(cv);
     drawSpark(cv, q.spark, up);
     tr.appendChild(tdSpark);
+
+    const tdSpark1h = el('td', 'col-spark');
+    const cv1h = el('canvas');
+    cv1h.title = 'Часовые свечи (~20 дней)';
+    tdSpark1h.appendChild(cv1h);
+    drawSpark(cv1h, q.spark1h, up);
+    tr.appendChild(tdSpark1h);
   }
 
   const tdRm = el('td', 'col-rm');
@@ -1277,6 +1288,10 @@ function showTooltip(p, x, y) {
   const r = state.lastChart;
   const cur = r.currency !== undefined ? r.currency : null;
   let html = `<b>${escapeHtml(priceFmt(p[1], cur))}</b><span class="tip-time">${escapeHtml(fmtFullTick(p[0]))}</span>`;
+  /* OHLC свечи: открытие / макс / мин */
+  if (p.length > 5 && p[3] != null && p[4] != null && p[5] != null) {
+    html += `<span class="tip-row">О ${escapeHtml(numFull(p[3]))} · <span class="tip-up">М ${escapeHtml(numFull(p[4]))}</span> · <span class="tip-down">м ${escapeHtml(numFull(p[5]))}</span></span>`;
+  }
   const i = hover.idx;
   if (i != null) {
     if (state.indicators.volume && p.length > 2 && p[2] != null && p[2] > 0) {

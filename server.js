@@ -801,11 +801,47 @@ async function spbSearch(q) {
   return out;
 }
 
+/* ---------- мини-график «часовик» для списка наблюдения ---------- */
+
+const SPARK_1H_TTL = 300_000; /* 5 минут — часовые свечи меняются медленно */
+const spark1hCache = new Map();
+
+async function moexSpark1h(ticker) {
+  const t = String(ticker).toUpperCase();
+  const cached = spark1hCache.get('MOEX:' + t);
+  if (cached && Date.now() - cached.at < SPARK_1H_TTL) return cached.points;
+  const points = downsample(await moexCandles(t, '1h'), 50);
+  spark1hCache.set('MOEX:' + t, { at: Date.now(), points });
+  return points;
+}
+
+async function yahooSpark1h(ticker) {
+  const t = String(ticker).toUpperCase();
+  const cached = spark1hCache.get('YF:' + t);
+  if (cached && Date.now() - cached.at < SPARK_1H_TTL) return cached.points;
+  const { points } = parseYfChart(await getJSON(yfChartUrl(t, '1mo', '1h')));
+  const out = downsample(points, 50);
+  spark1hCache.set('YF:' + t, { at: Date.now(), points: out });
+  return out;
+}
+
+/** Часовые точки для мини-графика — по источнику тикера. */
+async function spark1hFor(q) {
+  const ticker = parseSymbol(q.symbol).ticker;
+  if (q.source === 'MOEX') return moexSpark1h(ticker);
+  if (q.source === 'SPB') {
+    if (q.priceSource === 'MOEX') return moexSpark1h(ticker);
+    if (q.priceSource === 'YF') return yahooSpark1h(ticker);
+    return q.kind === 'rus' ? moexSpark1h(ticker) : yahooSpark1h(ticker);
+  }
+  return yahooSpark1h(ticker);
+}
+
 /* ================================================================
  *  Единая выдача котировок и историй
  * ================================================================ */
 
-async function getQuote(raw) {
+async function getQuoteBase(raw) {
   const rawUp = String(raw).toUpperCase();
   const parsed = parseSymbol(rawUp);
 
@@ -871,6 +907,15 @@ async function getQuote(raw) {
     }
     return { symbol: rawUp, notFound: true };
   }
+}
+
+/** Котировка + мини-график часовых свечей для колонки «1Ч» списка. */
+async function getQuote(raw) {
+  const q = await getQuoteBase(raw);
+  if (q && !q.notFound && !q.unavailable) {
+    q.spark1h = await spark1hFor(q).catch(() => []);
+  }
+  return q;
 }
 
 async function getHistory(raw, range) {
