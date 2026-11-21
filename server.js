@@ -158,14 +158,15 @@ function downsample(points, max) {
   return points.filter((_, i) => i % stride === 0 || i === points.length - 1);
 }
 
-/** Агрегация свечей в 4-часовые бакеты: [ts, close, volume, open, high, low]. */
+/** Агрегация свечей в 4-часовые бакеты с границами по МСК: [ts, close, volume, open, high, low]. */
 function aggregate4h(points) {
   const B = 4 * 3600 * 1000;
+  const MSK = 3 * 3600 * 1000;
   const out = [];
   let cur = null;
   let key = null;
   for (const p of points) {
-    const k = Math.floor(p[0] / B);
+    const k = Math.floor((p[0] + MSK) / B);
     if (cur && k === key) {
       cur[1] = p[1]; /* close последней свечи бакета */
       cur[2] = (cur[2] != null ? cur[2] : 0) + (p[2] != null ? p[2] : 0);
@@ -393,35 +394,74 @@ const MOEX_CANDLE_MAP = (r) => [
   Number(r.low),
 ];
 
+/** Оценка числа свечей МосБиржи в торговый день — для разбиения на окна. */
+const MOEX_PER_DAY = { '1': 595, '10': 100, '60': 17, '24': 1, '7': 5 / 7, '31': 5 / 30 };
+
+function daysAgo(n) {
+  const d = new Date();
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() - n);
+  return d;
+}
+
+/**
+ * Окна запросов [start, end] (в днях назад от сегодня), отсортированные от старых
+ * к новым, такие чтобы каждый запрос вмещался в лимит ISS ~500 свечей.
+ */
+function moexCandleWindows(days, interval) {
+  const perDay = MOEX_PER_DAY[interval] || 1;
+  const windowDays = Math.max(1, Math.floor(450 / perDay));
+  const out = [];
+  let start = days;
+  while (start > 0) {
+    const end = Math.max(0, start - windowDays);
+    out.push({ start, end });
+    start = end;
+  }
+  return out;
+}
+
 /** Свечи МосБиржи: точки [ts, close, volume, open, high, low]. */
 async function moexCandles(ticker, range) {
   const cfg = MOEX_RANGE[range] || MOEX_RANGE['1mo'];
 
-  const candidates = cfg.days == null
-    ? moexDayCandidates()
-    : (() => {
-        const d1 = new Date();
-        d1.setHours(0, 0, 0, 0);
-        d1.setDate(d1.getDate() - cfg.days);
-        const d2 = new Date(d1);
-        d2.setDate(d2.getDate() - 7);
-        return [d1, d2];
-      })();
-
-  /* акции/фонды: путь без борда покрывает и TQBR, и TQTF */
-  for (const from of candidates) {
-    const url = issUrl(`/iss/engines/stock/markets/shares/securities/${encodeURIComponent(ticker)}/candles.json?iss.meta=off&interval=${cfg.interval}&from=${fmtYmd(from)}`);
-    const json = await getJSON(url);
-    const rows = zipIss(json.candles);
-    if (rows.length) return rows.map(MOEX_CANDLE_MAP);
+  /* --- внутридневной «1Д»: один торговый день --- */
+  if (cfg.days == null) {
+    const cand = moexDayCandidates();
+    for (const from of cand) {
+      const url = issUrl(`/iss/engines/stock/markets/shares/securities/${encodeURIComponent(ticker)}/candles.json?iss.meta=off&interval=${cfg.interval}&from=${fmtYmd(from)}`);
+      const json = await getJSON(url);
+      const rows = zipIss(json.candles);
+      if (rows.length) return rows.map(MOEX_CANDLE_MAP);
+    }
+    for (const from of cand.slice(0, 2)) {
+      const url = issUrl(`/iss/engines/stock/markets/index/boards/SNDX/securities/${encodeURIComponent(ticker)}/candles.json?iss.meta=off&interval=${cfg.interval}&from=${fmtYmd(from)}`);
+      const json = await getJSON(url);
+      const rows = zipIss(json.candles);
+      if (rows.length) return rows.map(MOEX_CANDLE_MAP);
+    }
+    return [];
   }
 
-  /* индексы: отдельный рынок */
-  for (const from of candidates.slice(0, 2)) {
-    const url = issUrl(`/iss/engines/stock/markets/index/boards/SNDX/securities/${encodeURIComponent(ticker)}/candles.json?iss.meta=off&interval=${cfg.interval}&from=${fmtYmd(from)}`);
-    const json = await getJSON(url);
-    const rows = zipIss(json.candles);
-    if (rows.length) return rows.map(MOEX_CANDLE_MAP);
+  /* --- диапазонные: окнами, т.к. ISS отдаёт не больше 500 свечей за запрос --- */
+  const windows = moexCandleWindows(cfg.days, cfg.interval);
+  const paths = [
+    `/iss/engines/stock/markets/shares/securities/${encodeURIComponent(ticker)}/candles.json`,
+    `/iss/engines/stock/markets/index/boards/SNDX/securities/${encodeURIComponent(ticker)}/candles.json`,
+  ];
+  for (const base of paths) {
+    const all = [];
+    const seen = new Set();
+    for (const w of windows) {
+      const url = issUrl(`${base}?iss.meta=off&interval=${cfg.interval}&from=${fmtYmd(daysAgo(w.start))}&till=${fmtYmd(daysAgo(w.end))}`);
+      const json = await getJSON(url);
+      for (const r of zipIss(json.candles)) {
+        const p = MOEX_CANDLE_MAP(r);
+        if (!seen.has(p[0])) { seen.add(p[0]); all.push(p); }
+      }
+    }
+    /* окна идут от старых к новым — порядок уже хронологический */
+    if (all.length) return all;
   }
   return [];
 }
