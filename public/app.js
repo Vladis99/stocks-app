@@ -1886,11 +1886,6 @@ function renderChart() {
   ctx.stroke();
   ctx.setLineDash([]);
 
-  ctx.fillStyle = color;
-  ctx.beginPath();
-  ctx.arc(X(tLast), lastY, 3.5, 0, Math.PI * 2);
-  ctx.fill();
-
   const label = numShort(lastV);
   ctx.font = 'bold 11px system-ui, sans-serif';
   const tagW = Math.min(ctx.measureText(label).width + 12, pad.r - 10);
