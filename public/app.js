@@ -1429,28 +1429,82 @@ function setDrawTool(tool) {
 /** Пиксели -> (время, цена) по геометрии графика. */
 function geomToData(g, px, py) {
   const x = Math.min(Math.max(px, g.pad.l), g.pad.l + g.iw);
-  const t = g.t0 + ((x - g.pad.l) / g.iw) * g.spanT;
+  const t = g.invX(x);
   const y = Math.min(Math.max(py, g.priceTop), g.priceTop + g.priceH);
   const p = g.max - ((y - g.priceTop) / g.priceH) * (g.max - g.min);
   return { t, p };
 }
 
-function segDist(px, py, x1, y1, x2, y2) {
-  const dx = x2 - x1, dy = y2 - y1;
-  const len2 = dx * dx + dy * dy;
-  if (len2 === 0) return Math.hypot(px - x1, py - y1);
-  let t = ((px - x1) * dx + (py - y1) * dy) / len2;
-  t = Math.max(0, Math.min(1, t));
-  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+/** Расстояние до бесконечной трендовой линии в пикселях
+ *  (прямая строится в экранных координатах — без изломов на сжатой оси). */
+function distToLine(g, L, px, py) {
+  const x1 = g.X(L.t1), y1 = g.Yp(L.p1);
+  const x2 = g.X(L.t2), y2 = g.Yp(L.p2);
+  if (Math.abs(x2 - x1) < 1) return Math.abs(x1 - px);
+  const a = y2 - y1;
+  const b = x1 - x2;
+  const c = x2 * y1 - x1 * y2;
+  return Math.abs(a * px + b * py + c) / Math.hypot(a, b);
 }
 
-/** Расстояние до бесконечной трендовой линии в пикселях. */
-function distToLine(g, L, px, py) {
-  if (L.t1 === L.t2) return Math.abs(g.X(L.t1) - px);
-  const slope = (L.p2 - L.p1) / (L.t2 - L.t1);
-  const pA = L.p1 + slope * (g.t0 - L.t1);
-  const pB = L.p1 + slope * (g.t0 + g.spanT - L.t1);
-  return segDist(px, py, g.pad.l, g.Yp(pA), g.pad.l + g.iw, g.Yp(pB));
+/**
+ * Ось времени со сжатием «мёртвых» периодов: разрывы между свечами
+ * (ночь, выходные, праздники) ограничиваются ~1.3 медианного шага,
+ * поэтому на графике нет пустых «дыр», а торговые сессии остаются
+ * пропорциональными по времени. Возвращает X(t), invX(px) и реальные
+ * времена краёв области (с 15% «воздуха» справа).
+ */
+function buildTimeAxis(ts, pad, iw) {
+  const n = ts.length;
+  if (n < 2) {
+    const X0 = () => pad.l + iw / 2;
+    return { X: X0, invX: () => ts[0] || 0, t0: ts[0] || 0, t1: ts[0] || 0, tLast: ts[0] || 0 };
+  }
+  const deltas = [];
+  for (let i = 1; i < n; i++) {
+    const d = ts[i] - ts[i - 1];
+    if (d > 0) deltas.push(d);
+  }
+  deltas.sort((a, b) => a - b);
+  const medStep = deltas.length ? deltas[Math.floor(deltas.length / 2)] : 86400000;
+  const gapCap = Math.max(1, medStep * 1.3);
+  const comp = new Array(n);
+  comp[0] = 0;
+  for (let i = 1; i < n; i++) {
+    comp[i] = comp[i - 1] + Math.min(ts[i] - ts[i - 1], gapCap);
+  }
+  const compSpan = Math.max(1, comp[n - 1]) * 1.15; /* +15% воздуха справа */
+  const xAt = (c) => pad.l + (c / compSpan) * iw;
+  const slopeAt = (i) => {
+    if (i + 1 < n) return (comp[i + 1] - comp[i]) / ((ts[i + 1] - ts[i]) || 1);
+    if (i > 0) return (comp[i] - comp[i - 1]) / ((ts[i] - ts[i - 1]) || 1);
+    return 1;
+  };
+  const X = (t) => {
+    if (t <= ts[0]) return xAt(Math.max(0, (t - ts[0]) * slopeAt(0)));
+    if (t >= ts[n - 1]) {
+      return xAt(Math.min(compSpan, comp[n - 1] + (t - ts[n - 1]) * slopeAt(n - 1)));
+    }
+    let lo = 0, hi = n - 1;
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (ts[mid] <= t) lo = mid; else hi = mid;
+    }
+    const c = comp[lo] + ((t - ts[lo]) / ((ts[hi] - ts[lo]) || 1)) * (comp[hi] - comp[lo]);
+    return xAt(c);
+  };
+  const invX = (px) => {
+    const c = ((px - pad.l) / iw) * compSpan;
+    if (c <= 0) return ts[0] + c / (slopeAt(0) || 1);
+    if (c >= comp[n - 1]) return ts[n - 1] + (c - comp[n - 1]) / (slopeAt(n - 1) || 1);
+    let lo = 0, hi = n - 1;
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (comp[mid] <= c) lo = mid; else hi = mid;
+    }
+    return ts[lo] + ((c - comp[lo]) / ((comp[hi] - comp[lo]) || 1)) * (ts[hi] - ts[lo]);
+  };
+  return { X, invX, t0: ts[0], t1: ts[n - 1] + (compSpan - comp[n - 1]) / (slopeAt(n - 1) || 1), tLast: ts[n - 1] };
 }
 
 function renderChart() {
@@ -1517,13 +1571,13 @@ function renderChart() {
   ctx.clearRect(0, 0, W, H);
 
   const iw = W - pad.l - pad.r;
-  const t0 = pts[0][0];
-  const tLast = pts[pts.length - 1][0];
-  /* воздух справа: 15% оси времени за последней свечой —
-     туда продлеваются тренды, читаются уровни, кликаются якоря */
-  const spanT = (((tLast - t0) || 1) * 1.15) || 1;
-  const t1 = t0 + spanT;
-  const X = (t) => pad.l + ((t - t0) / spanT) * iw;
+  /* ось времени со сжатием межсессионных и выходных разрывов — без «дыр» */
+  const axis = buildTimeAxis(pts.map((p) => p[0]), pad, iw);
+  const X = axis.X;
+  const invX = axis.invX;
+  const t0 = axis.t0;
+  const t1 = axis.t1;
+  const tLast = axis.tLast;
 
   /* ---------- панель цены ---------- */
   const priceTop = pad.t;
@@ -1660,21 +1714,22 @@ function renderChart() {
   for (const L of DR.lines) {
     ctx.strokeStyle = 'rgba(249, 115, 22, 0.9)';
     ctx.lineWidth = 1.5;
-    if (L.t1 === L.t2) {
-      const x = X(L.t1);
+    const ax1 = X(L.t1), ay1 = Yp(L.p1);
+    const ax2 = X(L.t2), ay2 = Yp(L.p2);
+    if (Math.abs(ax2 - ax1) < 1) {
+      /* вертикальная линия */
       ctx.beginPath();
-      ctx.moveTo(x, priceTop);
-      ctx.lineTo(x, priceTop + priceH);
+      ctx.moveTo(ax1, priceTop);
+      ctx.lineTo(ax1, priceTop + priceH);
       ctx.stroke();
       continue;
     }
-    /* бесконечная прямая через два якоря — видна на любом ТФ */
-    const slope = (L.p2 - L.p1) / (L.t2 - L.t1);
-    const pA = L.p1 + slope * (t0 - L.t1);
-    const pB = L.p1 + slope * (t1 - L.t1);
+    /* бесконечная прямая через якоря — в экранных координатах,
+       чтобы не было изломов на сжатых участках оси */
+    const k = (ay2 - ay1) / (ax2 - ax1);
     ctx.beginPath();
-    ctx.moveTo(pad.l, Yp(pA));
-    ctx.lineTo(W - pad.r, Yp(pB));
+    ctx.moveTo(pad.l, ay1 + k * (pad.l - ax1));
+    ctx.lineTo(W - pad.r, ay1 + k * (W - pad.r - ax1));
     ctx.stroke();
     for (const a of [[L.t1, L.p1], [L.t2, L.p2]]) {
       if (a[0] >= t0 && a[0] <= t1) {
@@ -1964,7 +2019,7 @@ function renderChart() {
     ctx.fillText(fmtTick(pts[idx][0]), x, H - pad.b + 7);
   }
 
-  state.chartGeom = { pts, X, Yp, pad, W, H, priceTop, priceH, barW, iw, t0, spanT, min, max };
+  state.chartGeom = { pts, X, invX, Yp, pad, W, H, priceTop, priceH, barW, iw, t0, min, max };
 
   /* ховер */
   if (hover.idx != null && hover.idx < pts.length) {
