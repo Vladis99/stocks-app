@@ -112,27 +112,47 @@ select:focus { outline: none; border-color: var(--accent); }
 /* ---------- Карточки ---------- */
 
 main {
-  max-width: 1040px;
+  max-width: 1560px;
   margin: 0 auto;
   padding: 22px 16px 40px;
   display: grid;
   gap: 20px;
 }
 
-/* двухколоночный режим: список слева, график справа */
-main.with-detail { max-width: 1560px; }
-
+/* постоянная двухколоночная сетка: ширина списка наблюдения
+   не зависит от того, открыт ли график */
 @media (min-width: 1080px) {
-  main.with-detail {
-    grid-template-columns: minmax(420px, 540px) 1fr;
+  main {
+    grid-template-columns: minmax(600px, 760px) 1fr;
     align-items: start;
   }
-  main.with-detail .detail {
+  main .detail {
     position: sticky;
     top: 72px;
     max-height: calc(100vh - 90px);
     overflow-y: auto;
   }
+}
+
+@media (max-width: 1079px) {
+  #detailPlaceholder { display: none; }
+}
+
+/* заглушка правой колонки, пока график не открыт */
+.placeholder-card {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 380px;
+  background: transparent;
+  border-style: dashed;
+  box-shadow: none;
+}
+.placeholder-inner {
+  text-align: center;
+  font-size: 13.5px;
+  line-height: 1.6;
+  padding: 20px;
 }
 
 .card {

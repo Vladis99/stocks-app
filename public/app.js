@@ -1036,6 +1036,7 @@ function openDetail(symbol) {
   hover.idx = null;
   const panel = $('#detailPanel');
   panel.hidden = false;
+  $('#detailPlaceholder').hidden = true;
   /* на широких экранах график открывается справа от списка */
   $('main').classList.add('with-detail');
   if (!window.matchMedia('(min-width: 1080px)').matches) {
@@ -1063,6 +1064,7 @@ function closeDetail() {
   state.chartGeom = null;
   hover.idx = null;
   $('#detailPanel').hidden = true;
+  $('#detailPlaceholder').hidden = false;
   $('main').classList.remove('with-detail');
 }
 
