@@ -18,9 +18,10 @@
  * Если источник недоступен — API отвечает ошибкой (503), график не строится,
  * в списке наблюдения тикер помечается как недоступный. Фейковых цен нет.
  *
- * TLS: у spbexchange.ru сертификаты российского НУЦ, которых нет в
- * стандартных хранилищах Node, поэтому для этого домена проверка
- * сертификата отключена (передаются только публичные котировки).
+ * TLS: у iss.moex.com и spbexchange.ru сертификаты российского НУЦ
+ * (Russian Trusted Root/Sub CA), которых нет в стандартных хранилищах Node,
+ * поэтому для этих доменов проверка сертификата отключена
+ * (передаются только публичные котировки).
  *
  * Запуск: node server.js   (порт/хост: PORT / HOST)
  */
@@ -336,10 +337,15 @@ const MOEX_BOARDS = [
   { kind: 'shares', board: 'TQBR', market: 'shares' },
   { kind: 'shares', board: 'TQTF', market: 'shares' },
   { kind: 'index', board: 'SNDX', market: 'index' },
+  { kind: 'index', board: 'RTSI', market: 'index' },
   { kind: 'currency', board: 'CETS', market: 'selt', engine: 'currency' },
 ];
 
 function issUrl(p) { return new URL('https://iss.moex.com' + p); }
+
+/* iss.moex.com использует сертификаты российского НУЦ (Russian Trusted
+   Root/Sub CA), которых нет в стандартном хранилище Node — как и у СПБ. */
+const ISS_OPTS = { insecure: true };
 
 /** ISS отдаёт данные «колонками» — превращаем в объекты. */
 function zipIss(block) {
@@ -358,7 +364,7 @@ async function moexBoardList(b) {
   const engine = b.engine || 'stock';
   const market = b.market || b.kind;
   const url = issUrl(`/iss/engines/${engine}/markets/${market}/boards/${b.board}/securities.json?iss.meta=off&iss.only=securities,marketdata`);
-  const json = await getJSON(url);
+  const json = await getJSON(url, ISS_OPTS);
   const secs = zipIss(json.securities);
   const mdBy = new Map(zipIss(json.marketdata).map((m) => [m.SECID, m]));
   const bySecid = new Map();
@@ -470,13 +476,13 @@ async function moexCandles(ticker, range, eng) {
     const cand = moexDayCandidates();
     for (const from of cand) {
       const url = issUrl(`${primary}?iss.meta=off&interval=${cfg.interval}&from=${fmtYmd(from)}`);
-      const json = await getJSON(url);
+      const json = await getJSON(url, ISS_OPTS);
       const rows = zipIss(json.candles);
       if (rows.length) return rows.map(MOEX_CANDLE_MAP);
     }
     for (const from of cand.slice(0, 2)) {
       const url = issUrl(`/iss/engines/stock/markets/index/boards/SNDX/securities/${encodeURIComponent(ticker)}/candles.json?iss.meta=off&interval=${cfg.interval}&from=${fmtYmd(from)}`);
-      const json = await getJSON(url);
+      const json = await getJSON(url, ISS_OPTS);
       const rows = zipIss(json.candles);
       if (rows.length) return rows.map(MOEX_CANDLE_MAP);
     }
@@ -494,7 +500,7 @@ async function moexCandles(ticker, range, eng) {
     const seen = new Set();
     for (const w of windows) {
       const url = issUrl(`${base}?iss.meta=off&interval=${cfg.interval}&from=${fmtYmd(daysAgo(w.start))}&till=${fmtYmd(daysAgo(w.end))}`);
-      const json = await getJSON(url);
+      const json = await getJSON(url, ISS_OPTS);
       for (const r of zipIss(json.candles)) {
         const p = MOEX_CANDLE_MAP(r);
         if (!seen.has(p[0])) { seen.add(p[0]); all.push(p); }
@@ -521,7 +527,7 @@ async function moexSpark(ticker, eng) {
       const market = (eng && eng.market) || 'shares';
       const base = `/iss/engines/${engine}/markets/${market}/securities/${encodeURIComponent(ticker)}/candles.json`;
       const url = issUrl(`${base}?iss.meta=off&interval=10&from=${fmtYmd(from)}`);
-      const json = await getJSON(url).catch(() => null);
+      const json = await getJSON(url, ISS_OPTS).catch(() => null);
       const rows = json ? zipIss(json.candles) : [];
       if (rows.length > points.length) {
         points = downsample(rows.map((r) => [parseMoexTime(r.begin), Number(r.close), numOrNull(r.volume)]), 60);
@@ -636,7 +642,7 @@ async function moexSearch(q) {
 
   /* 1) поиск ISS */
   try {
-    const json = await getJSON(issUrl(`/iss/securities.json?q=${encodeURIComponent(q)}&iss.meta=off`));
+    const json = await getJSON(issUrl(`/iss/securities.json?q=${encodeURIComponent(q)}&iss.meta=off`), ISS_OPTS);
     for (const r of zipIss(json.securities)) {
       const t = String(r.type || '');
       const okType = MOEX_SEARCH_TYPES.has(t)
@@ -738,7 +744,7 @@ async function issCandlesWindows(basePath, interval, fromDate, tillDate, perDay)
   while (start.getTime() <= tillDate.getTime()) {
     const end = new Date(Math.min(start.getTime() + windowDays * 86400000 - 1, tillDate.getTime()));
     const url = issUrl(`${basePath}?iss.meta=off&interval=${interval}&from=${fmtYmd(start)}&till=${fmtYmd(end)}`);
-    const json = await getJSON(url);
+    const json = await getJSON(url, ISS_OPTS);
     for (const r of zipIss(json.candles)) {
       const p = MOEX_CANDLE_MAP(r);
       if (!seen.has(p[0])) { seen.add(p[0]); out.push(p); }
@@ -755,7 +761,7 @@ async function mxContinuousQuote() {
   const front = segs.length ? segs[segs.length - 1] : null;
   if (!front) throw notFoundErr('Контракты MX недоступны');
   const url = issUrl(`${FORTS_BASE}/securities/${front.secid}.json?iss.meta=off&iss.only=securities,marketdata`);
-  const json = await getJSON(url);
+  const json = await getJSON(url, ISS_OPTS);
   const s = zipIss(json.securities)[0] || {};
   const md = zipIss(json.marketdata)[0] || {};
   const price = numOrNull(md.LAST);

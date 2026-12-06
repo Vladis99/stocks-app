@@ -933,7 +933,10 @@ async function refreshNow(fetchAll) {
       }
     } catch (err) {
       state.online = false;
-      toast('Не удалось обновить котировки: ' + err.message);
+      const isNet = err && (err.name === 'TypeError' || /failed to fetch/i.test(String(err.message)));
+      toast(isNet
+        ? 'Сервер не запущен — запустите start.cmd (или node server.js)'
+        : 'Не удалось обновить котировки: ' + err.message);
     }
   }
   updateBadge();
@@ -1090,7 +1093,10 @@ async function loadChart() {
     renderDetailHeader(r);
     if (state.cutOpen) showCut(); /* пересчёт разреза под новый таймфрейм */
   } catch (err) {
-    status.textContent = 'График недоступен: ' + err.message;
+    const isNet = err && (err.name === 'TypeError' || /failed to fetch/i.test(String(err.message)));
+    status.textContent = isNet
+      ? 'Сервер не запущен — запустите start.cmd (или node server.js в папке проекта)'
+      : 'График недоступен: ' + err.message;
     status.hidden = false;
   }
 }
