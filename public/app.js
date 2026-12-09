@@ -222,6 +222,7 @@ const state = {
   drawPts: [],          // якоря строящейся линии
   drawCursor: null,     // позиция курсора в режиме рисования
   panning: null,        // сдвиг графика мышью
+  drawDrag: null,       // перетаскивание якоря/линии/уровня
   drawings: null,       // {lines:[], levels:[]} для текущего тикера
   measure: null,        // {t1,p1,t2,p2} — измерение (сессия, не сохраняется)
   measureAnchor: null,  // первый якорь строящегося измерения
@@ -1447,6 +1448,48 @@ function distToLine(g, L, px, py) {
   return Math.abs(a * px + b * py + c) / Math.hypot(a, b);
 }
 
+/* ---------- Перетаскивание нарисованных объектов ---------- */
+
+/** Что под курсором: якорь линии (9px) > уровень (6px) > тело линии (7px). */
+function hitDrawing(g, px, py) {
+  if (!state.drawings) return null;
+  for (const L of state.drawings.lines) {
+    for (const side of [1, 2]) {
+      const ax = g.X(side === 1 ? L.t1 : L.t2);
+      const ay = g.Yp(side === 1 ? L.p1 : L.p2);
+      if (Math.hypot(ax - px, ay - py) <= 9) return { kind: 'anchor', line: L, side };
+    }
+  }
+  if (py >= g.priceTop - 3 && py <= g.priceTop + g.priceH + 3) {
+    for (const lv of state.drawings.levels) {
+      if (Math.abs(g.Yp(lv.p) - py) <= 6) return { kind: 'level', level: lv };
+    }
+  }
+  for (const L of state.drawings.lines) {
+    if (distToLine(g, L, px, py) <= 7) return { kind: 'line', line: L };
+  }
+  return null;
+}
+
+/** Применить текущее положение курсора к перетаскиваемому объекту. */
+function applyDrawDrag(d) {
+  const dd = state.drawDrag;
+  if (!dd) return;
+  if (dd.kind === 'anchor') {
+    if (dd.side === 1) { dd.line.t1 = d.t; dd.line.p1 = d.p; }
+    else { dd.line.t2 = d.t; dd.line.p2 = d.p; }
+  } else if (dd.kind === 'line') {
+    const dt = d.t - dd.start.t;
+    const dp = d.p - dd.start.p;
+    dd.line.t1 = dd.orig.t1 + dt;
+    dd.line.p1 = dd.orig.p1 + dp;
+    dd.line.t2 = dd.orig.t2 + dt;
+    dd.line.p2 = dd.orig.p2 + dp;
+  } else if (dd.kind === 'level') {
+    dd.level.p = d.p;
+  }
+}
+
 /**
  * Ось времени со сжатием «мёртвых» периодов: разрывы между свечами
  * (ночь, выходные, праздники) ограничиваются ~1.3 медианного шага,
@@ -2514,6 +2557,13 @@ function bindEvents() {
     const mx = e.clientX - rect.left;
     const my = e.clientY - rect.top;
 
+    /* перетаскивание якоря линии, всей линии или уровня */
+    if (state.drawDrag) {
+      applyDrawDrag(geomToData(g, mx, my));
+      renderChart();
+      return;
+    }
+
     /* сдвиг графика при зажатой кнопке (когда не рисуем) */
     if (state.panning && state.lastChart) {
       const full = state.lastChart.points;
@@ -2524,6 +2574,16 @@ function bindEvents() {
       state.view = [ni0, ni0 + count];
       renderChart();
       return;
+    }
+
+    /* подсказка курсора: за что можно потянуть */
+    if (!state.drawTool) {
+      const target = hitDrawing(g, mx, my);
+      canvas.style.cursor = target
+        ? (target.kind === 'anchor' ? 'grab' : 'move')
+        : 'crosshair';
+    } else {
+      canvas.style.cursor = 'crosshair';
     }
 
     let best = 0, bestD = Infinity;
@@ -2538,6 +2598,7 @@ function bindEvents() {
   canvas.addEventListener('mouseleave', () => {
     hover.idx = null;
     state.drawCursor = null;
+    canvas.style.cursor = 'crosshair';
     if (state.chartGeom) renderChart();
   });
 
@@ -2567,15 +2628,44 @@ function bindEvents() {
     }
   });
 
-  /* начало сдвига */
+  /* начало сдвига или перетаскивания линии/уровня */
   canvas.addEventListener('mousedown', (e) => {
     if (e.button !== 0 || state.drawTool || !state.chartGeom || !state.lastChart) return;
+    const rect = canvas.getBoundingClientRect();
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+    const g = state.chartGeom;
+    const target = hitDrawing(g, mx, my);
+    if (target) {
+      e.preventDefault();
+      const d = geomToData(g, mx, my);
+      if (target.kind === 'anchor') {
+        state.drawDrag = { kind: 'anchor', line: target.line, side: target.side };
+      } else if (target.kind === 'line') {
+        state.drawDrag = {
+          kind: 'line',
+          line: target.line,
+          start: d,
+          orig: { t1: target.line.t1, p1: target.line.p1, t2: target.line.t2, p2: target.line.p2 },
+        };
+      } else {
+        state.drawDrag = { kind: 'level', level: target.level };
+      }
+      canvas.style.cursor = 'grabbing';
+      return;
+    }
     const full = state.lastChart.points;
     const base = state.view || [0, full.length];
     state.panning = { startX: e.clientX, base0: base[0], count: Math.min(base[1] - base[0], full.length) };
     canvas.classList.add('panning');
   });
   window.addEventListener('mouseup', () => {
+    if (state.drawDrag) {
+      /* новое положение сохраняем в localStorage */
+      state.drawDrag = null;
+      saveDrawings();
+      canvas.style.cursor = 'crosshair';
+    }
     if (state.panning) {
       state.panning = null;
       canvas.classList.remove('panning');
