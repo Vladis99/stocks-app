@@ -1436,16 +1436,19 @@ function geomToData(g, px, py) {
   return { t, p };
 }
 
-/** Расстояние до бесконечной трендовой линии в пикселях
- *  (прямая строится в экранных координатах — без изломов на сжатой оси). */
+/** Расстояние от точки до отрезка в пикселях. */
+function segDist(px, py, x1, y1, x2, y2) {
+  const dx = x2 - x1, dy = y2 - y1;
+  const len2 = dx * dx + dy * dy;
+  if (len2 === 0) return Math.hypot(px - x1, py - y1);
+  let t = ((px - x1) * dx + (py - y1) * dy) / len2;
+  t = Math.max(0, Math.min(1, t));
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
+
+/** Расстояние до линии-отрезка (якоря время x цена) в пикселях. */
 function distToLine(g, L, px, py) {
-  const x1 = g.X(L.t1), y1 = g.Yp(L.p1);
-  const x2 = g.X(L.t2), y2 = g.Yp(L.p2);
-  if (Math.abs(x2 - x1) < 1) return Math.abs(x1 - px);
-  const a = y2 - y1;
-  const b = x1 - x2;
-  const c = x2 * y1 - x1 * y2;
-  return Math.abs(a * px + b * py + c) / Math.hypot(a, b);
+  return segDist(px, py, g.X(L.t1), g.Yp(L.p1), g.X(L.t2), g.Yp(L.p2));
 }
 
 /* ---------- Перетаскивание нарисованных объектов ---------- */
@@ -1619,7 +1622,6 @@ function renderChart() {
   const X = axis.X;
   const invX = axis.invX;
   const t0 = axis.t0;
-  const t1 = axis.t1;
   const tLast = axis.tLast;
 
   /* ---------- панель цены ---------- */
@@ -1755,32 +1757,24 @@ function renderChart() {
     ctx.fillText(lvLabel, W - pad.r - 3 - lw / 2, y);
   }
   for (const L of DR.lines) {
-    ctx.strokeStyle = 'rgba(249, 115, 22, 0.9)';
-    ctx.lineWidth = 1.5;
     const ax1 = X(L.t1), ay1 = Yp(L.p1);
     const ax2 = X(L.t2), ay2 = Yp(L.p2);
-    if (Math.abs(ax2 - ax1) < 1) {
-      /* вертикальная линия */
-      ctx.beginPath();
-      ctx.moveTo(ax1, priceTop);
-      ctx.lineTo(ax1, priceTop + priceH);
-      ctx.stroke();
-      continue;
-    }
-    /* бесконечная прямая через якоря — в экранных координатах,
-       чтобы не было изломов на сжатых участках оси */
-    const k = (ay2 - ay1) / (ax2 - ax1);
+    /* отрезок между якорями — тянется за концы, как в TradingView */
+    ctx.strokeStyle = 'rgba(249, 115, 22, 0.95)';
+    ctx.lineWidth = 1.6;
     ctx.beginPath();
-    ctx.moveTo(pad.l, ay1 + k * (pad.l - ax1));
-    ctx.lineTo(W - pad.r, ay1 + k * (W - pad.r - ax1));
+    ctx.moveTo(ax1, ay1);
+    ctx.lineTo(ax2, ay2);
     ctx.stroke();
-    for (const a of [[L.t1, L.p1], [L.t2, L.p2]]) {
-      if (a[0] >= t0 && a[0] <= t1) {
-        ctx.fillStyle = 'rgba(249, 115, 22, 1)';
-        ctx.beginPath();
-        ctx.arc(X(a[0]), Yp(a[1]), 3, 0, Math.PI * 2);
-        ctx.fill();
-      }
+    /* маркеры-точки на обоих концах (перетаскивание меняет длину/наклон) */
+    for (const hp of [[ax1, ay1], [ax2, ay2]]) {
+      ctx.beginPath();
+      ctx.arc(hp[0], hp[1], 4, 0, Math.PI * 2);
+      ctx.fillStyle = '#f97316';
+      ctx.fill();
+      ctx.strokeStyle = '#0b0f17';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
     }
   }
 
@@ -2409,7 +2403,7 @@ function buildIndicatorBar() {
   bar.appendChild(el('span', 'ind-label', 'инструменты:'));
   const lineBtn = el('button', 'ind-btn tool-btn', '✏ Линия');
   lineBtn.dataset.tool = 'line';
-  lineBtn.title = 'Трендовая линия: два клика по графику. Esc — выйти';
+  lineBtn.title = 'Трендовая линия: два клика по графику; концы тянутся (длина и наклон). Esc — выйти';
   lineBtn.addEventListener('click', () => setDrawTool(state.drawTool === 'line' ? null : 'line'));
   bar.appendChild(lineBtn);
 
