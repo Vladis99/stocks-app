@@ -120,10 +120,10 @@ main {
 }
 
 /* постоянная двухколоночная сетка: ширина списка наблюдения
-   не зависит от того, открыт ли график */
+   задаётся переменной --left-col и меняется перетаскиванием разделителя */
 @media (min-width: 1080px) {
   main {
-    grid-template-columns: minmax(600px, 760px) 1fr;
+    grid-template-columns: var(--left-col, 680px) 7px minmax(0, 1fr);
     align-items: start;
   }
   main .detail {
@@ -134,8 +134,33 @@ main {
   }
 }
 
+/* перетаскиваемый разделитель колонок */
+.col-resizer {
+  align-self: stretch;
+  min-height: 200px;
+  cursor: col-resize;
+  position: relative;
+  user-select: none;
+}
+.col-resizer::after {
+  content: '';
+  position: absolute;
+  left: 3px;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--border);
+  transition: background 0.15s, width 0.15s;
+}
+.col-resizer:hover::after,
+.col-resizer.dragging::after {
+  background: var(--accent);
+  width: 2px;
+}
+
 @media (max-width: 1079px) {
   #detailPlaceholder { display: none; }
+  .col-resizer { display: none; }
 }
 
 /* заглушка правой колонки, пока график не открыт */

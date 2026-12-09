@@ -121,6 +121,7 @@ const LS_CHART_STYLE = 'stocks-app.chartstyle.v1';
 const LS_DRAWINGS = 'stocks-app.drawings.v1';
 const LS_RANGE = 'stocks-app.range.v1';
 const LS_ALERTS = 'stocks-app.alerts.v1';
+const LS_LEFT_W = 'stocks-app.leftwidth.v1';
 
 /* Группы списка наблюдения — пользовательские: [{id, name, auto}].
    Создаются кнопкой «+ Группа», тикеры распределяются перетаскиванием.
@@ -2310,6 +2311,69 @@ function submitAlertForm() {
   renderChart();
 }
 
+/* ---------- Ширина колонок: перетаскивание разделителя ---------- */
+
+const LEFT_MIN = 340;    /* минимум левой колонки */
+const RIGHT_MIN = 420;   /* минимум правой (графику нужно место) */
+
+function applyLeftWidth(w) {
+  document.documentElement.style.setProperty('--left-col', Math.round(w) + 'px');
+}
+
+function clampLeftWidth(w) {
+  const maxW = Math.min(1200, window.innerWidth - RIGHT_MIN - 40);
+  return Math.max(LEFT_MIN, Math.min(Math.max(LEFT_MIN, maxW), w));
+}
+
+function currentLeftWidth() {
+  const card = document.getElementById('watchCard');
+  return card ? card.getBoundingClientRect().width : 680;
+}
+
+function initColumnResize() {
+  const saved = Number(loadLS(LS_LEFT_W, 0));
+  if (saved > 0) applyLeftWidth(clampLeftWidth(saved));
+
+  const rz = document.getElementById('colResizer');
+  if (!rz) return;
+  let drag = null;
+
+  rz.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    drag = { startX: e.clientX, startW: currentLeftWidth() };
+    rz.classList.add('dragging');
+    document.body.style.cursor = 'col-resize';
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (!drag) return;
+    const w = clampLeftWidth(drag.startW + (e.clientX - drag.startX));
+    applyLeftWidth(w);
+    saveLS(LS_LEFT_W, Math.round(w));
+    if (state.selected && state.lastChart) renderChart(); /* график подстроился */
+  });
+  window.addEventListener('mouseup', () => {
+    if (!drag) return;
+    drag = null;
+    rz.classList.remove('dragging');
+    document.body.style.cursor = '';
+    if (state.selected && state.lastChart) renderChart();
+  });
+  /* двойной клик — сброс к ширине по умолчанию */
+  rz.addEventListener('dblclick', () => {
+    document.documentElement.style.removeProperty('--left-col');
+    saveLS(LS_LEFT_W, 0);
+    if (state.selected && state.lastChart) renderChart();
+  });
+
+  /* при сужении окна не даём графику сжаться меньше минимума */
+  window.addEventListener('resize', () => {
+    if (window.innerWidth < 1080) return;
+    const cur = currentLeftWidth();
+    const clamped = clampLeftWidth(cur);
+    if (Math.abs(clamped - cur) > 1) applyLeftWidth(clamped);
+  });
+}
+
 /* ================= Прочий UI ================= */
 
 function toast(msg) {
@@ -2806,6 +2870,7 @@ function init() {
   buildIndicatorBar();
   buildChips();
   initColumns();
+  initColumnResize();
   renderTableHead();
   bindEvents();
   renderWatchlist();
