@@ -902,13 +902,27 @@ function autoSymbols() {
    вызывается вместе с обновлением котировок, чтобы график не «застывал». */
 let chartRefreshBusy = false;
 async function refreshChartSilent() {
-  if (!state.selected || !state.lastChart || chartRefreshBusy || document.hidden) return;
+  if (!state.selected || chartRefreshBusy || document.hidden) return;
+  /* график ещё не загружен (например, прошлая попытка упала) — грузим как при открытии */
+  if (!state.lastChart) {
+    if (!$('#detailPanel').hidden) loadChart();
+    return;
+  }
   const symbol = state.selected;
   const range = state.range;
+  const oldLen = state.lastChart.points ? state.lastChart.points.length : 0;
   chartRefreshBusy = true;
   try {
     const r = await fetchJSON(`/api/chart/${encodeURIComponent(symbol)}?range=${range}`);
     if (state.selected !== symbol || state.range !== range) return; /* устарел */
+    const newLen = r.points ? r.points.length : 0;
+    /* если пользователь смотрел последние свечи — окно следует за данными */
+    if (state.view) {
+      const count = state.view[1] - state.view[0];
+      if (state.view[1] >= oldLen - 1) {
+        state.view = count >= newLen ? null : [Math.max(0, newLen - count), newLen];
+      }
+    }
     state.lastChart = r;
     renderChart();
     renderDetailHeader(r);
@@ -949,9 +963,9 @@ async function refreshNow(fetchAll) {
       maybeMigrateAssignments(); /* однократная раскладка по категориям бирж */
       renderWatchlist();
       $('#lastUpdate').textContent = 'обновлено ' + new Date().toLocaleTimeString('ru-RU');
-      if (state.selected && state.lastChart) {
-        renderDetailHeader(state.lastChart);
-        refreshChartSilent(); /* свежие свечи без сброса зума */
+      if (state.selected) {
+        if (state.lastChart) renderDetailHeader(state.lastChart);
+        await refreshChartSilent(); /* свежие свечи без сброса зума */
       }
     } catch (err) {
       state.online = false;
