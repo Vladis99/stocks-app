@@ -570,6 +570,15 @@ async function moexQuote(ticker) {
   if (price == null) throw notFoundErr('МосБиржа не вернула цену');
 
   const dayRaw = await moexSpark(ticker, eng).catch(() => []);
+
+  /* время последней сделки — чтобы отличать «торги идут» от «рынок закрыт» */
+  let lastTradeTime = null;
+  const upd = String(md.UPDATETIME || '');
+  if (/^\d{2}:\d{2}:\d{2}$/.test(upd)) {
+    const t = Date.parse(`${fmtYmd(new Date())}T${upd}+03:00`);
+    if (Number.isFinite(t)) lastTradeTime = t;
+  }
+
   return {
     source: 'MOEX',
     notFound: false,
@@ -586,6 +595,7 @@ async function moexQuote(ticker) {
     dayHigh,
     dayLow,
     volume,
+    lastTradeTime,
     marketTime: md.SYSTIME ? parseMoexTime(md.SYSTIME) : Date.now(),
     spark: downsample(dayRaw, 60),
     spark4h: sparkTail(dayRaw, 4 * 3600_000, 24),
@@ -604,12 +614,40 @@ async function moexEngineOf(ticker) {
   return { engine: 'stock', market: 'shares' };
 }
 
+/** Дополнение внутридневных свечей «живым» баром из текущей цены.
+ *  ISS отдаёт candles с задержкой (~15–30 мин), а marketdata — реальное время,
+ *  поэтому последний (формирующийся) бар дорисовываем по LAST. */
+function appendLiveBar(points, price, lastTradeTs, stepMs) {
+  if (price == null || !lastTradeTs || !stepMs) return points;
+  if (Date.now() - lastTradeTs > 30 * 60_000) return points; /* торги не идут */
+  if (!points.length) return points;
+  const bucket = Math.floor(Date.now() / stepMs) * stepMs;
+  const lastTs = points[points.length - 1][0];
+  if (bucket <= lastTs) return points;
+  const prevClose = points[points.length - 1][1];
+  points.push([
+    bucket,
+    price,
+    null,
+    prevClose,
+    Math.max(prevClose, price),
+    Math.min(prevClose, price),
+  ]);
+  return points;
+}
+
 async function moexHistory(ticker, range) {
   const eng = await moexEngineOf(ticker);
   const points = await moexCandles(ticker, range, eng);
   let meta = {};
   try { meta = await moexQuote(ticker); }
   catch (err) { if (err.code === 'NOT_FOUND') throw err; }
+  /* внутридневные свечи — дополняем живым баром по текущей цене */
+  if (meta.price != null && meta.lastTradeTime) {
+    const cfg = MOEX_RANGE[range] || MOEX_RANGE['1mo'];
+    const stepMin = ({ '10': 10, '60': 60 })[cfg.interval];
+    if (stepMin) appendLiveBar(points, meta.price, meta.lastTradeTime, stepMin * 60_000);
+  }
   return {
     points,
     currency: meta.currency != null ? meta.currency : 'RUB',

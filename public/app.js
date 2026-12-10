@@ -898,6 +898,25 @@ function autoSymbols() {
   });
 }
 
+/* Тихая перезагрузка данных графика (без сброса зума/рисунков) —
+   вызывается вместе с обновлением котировок, чтобы график не «застывал». */
+let chartRefreshBusy = false;
+async function refreshChartSilent() {
+  if (!state.selected || !state.lastChart || chartRefreshBusy || document.hidden) return;
+  const symbol = state.selected;
+  const range = state.range;
+  chartRefreshBusy = true;
+  try {
+    const r = await fetchJSON(`/api/chart/${encodeURIComponent(symbol)}?range=${range}`);
+    if (state.selected !== symbol || state.range !== range) return; /* устарел */
+    state.lastChart = r;
+    renderChart();
+    renderDetailHeader(r);
+    if (state.cutOpen) showCut();
+  } catch { /* тихо: график остаётся с прежними данными */ }
+  finally { chartRefreshBusy = false; }
+}
+
 async function refreshNow(fetchAll) {
   scheduleNext();
   const fetchSyms = fetchAll ? state.symbols.slice() : autoSymbols();
@@ -932,6 +951,7 @@ async function refreshNow(fetchAll) {
       $('#lastUpdate').textContent = 'обновлено ' + new Date().toLocaleTimeString('ru-RU');
       if (state.selected && state.lastChart) {
         renderDetailHeader(state.lastChart);
+        refreshChartSilent(); /* свежие свечи без сброса зума */
       }
     } catch (err) {
       state.online = false;
@@ -1496,20 +1516,21 @@ function applyDrawDrag(d) {
 
 /**
  * Ось времени со сжатием «мёртвых» периодов: разрывы между свечами
- * (ночь, выходные, праздники) ограничиваются ~1.3 медианного шага,
- * поэтому на графике нет пустых «дыр», а торговые сессии остаются
- * пропорциональными по времени. Возвращает X(t), invX(px) и реальные
- * времена краёв области (с 15% «воздуха» справа).
+ * (ночь, выходные, праздники) ограничиваются ~1.3 медианного шага.
+ * Сжатие считается по ПОЛНОЙ истории, а окно [i0, i1] лишь выбирает
+ * видимый диапазон — поэтому при зуме линии/якоря не «уезжают»
+ * относительно свечей. Возвращает X(t), invX(px) и реальные времена
+ * краёв области (с 15% «воздуха» справа).
  */
-function buildTimeAxis(ts, pad, iw) {
-  const n = ts.length;
+function buildTimeAxis(allTs, i0, i1, pad, iw) {
+  const n = allTs.length;
   if (n < 2) {
     const X0 = () => pad.l + iw / 2;
-    return { X: X0, invX: () => ts[0] || 0, t0: ts[0] || 0, t1: ts[0] || 0, tLast: ts[0] || 0 };
+    return { X: X0, invX: () => allTs[0] || 0, t0: allTs[0] || 0, t1: allTs[0] || 0, tLast: allTs[0] || 0 };
   }
   const deltas = [];
   for (let i = 1; i < n; i++) {
-    const d = ts[i] - ts[i - 1];
+    const d = allTs[i] - allTs[i - 1];
     if (d > 0) deltas.push(d);
   }
   deltas.sort((a, b) => a - b);
@@ -1518,40 +1539,51 @@ function buildTimeAxis(ts, pad, iw) {
   const comp = new Array(n);
   comp[0] = 0;
   for (let i = 1; i < n; i++) {
-    comp[i] = comp[i - 1] + Math.min(ts[i] - ts[i - 1], gapCap);
+    comp[i] = comp[i - 1] + Math.min(allTs[i] - allTs[i - 1], gapCap);
   }
-  const compSpan = Math.max(1, comp[n - 1]) * 1.15; /* +15% воздуха справа */
-  const xAt = (c) => pad.l + (c / compSpan) * iw;
   const slopeAt = (i) => {
-    if (i + 1 < n) return (comp[i + 1] - comp[i]) / ((ts[i + 1] - ts[i]) || 1);
-    if (i > 0) return (comp[i] - comp[i - 1]) / ((ts[i] - ts[i - 1]) || 1);
+    if (i + 1 < n) return (comp[i + 1] - comp[i]) / ((allTs[i + 1] - allTs[i]) || 1);
+    if (i > 0) return (comp[i] - comp[i - 1]) / ((allTs[i] - allTs[i - 1]) || 1);
     return 1;
   };
-  const X = (t) => {
-    if (t <= ts[0]) return xAt(Math.max(0, (t - ts[0]) * slopeAt(0)));
-    if (t >= ts[n - 1]) {
-      return xAt(Math.min(compSpan, comp[n - 1] + (t - ts[n - 1]) * slopeAt(n - 1)));
-    }
+  /* компресс-время произвольного момента (глобально, не зависит от окна) */
+  const compAt = (t) => {
+    if (t <= allTs[0]) return Math.max(0, (t - allTs[0]) * slopeAt(0));
+    if (t >= allTs[n - 1]) return comp[n - 1] + (t - allTs[n - 1]) * slopeAt(n - 1);
     let lo = 0, hi = n - 1;
     while (hi - lo > 1) {
       const mid = (lo + hi) >> 1;
-      if (ts[mid] <= t) lo = mid; else hi = mid;
+      if (allTs[mid] <= t) lo = mid; else hi = mid;
     }
-    const c = comp[lo] + ((t - ts[lo]) / ((ts[hi] - ts[lo]) || 1)) * (comp[hi] - comp[lo]);
-    return xAt(c);
+    return comp[lo] + ((t - allTs[lo]) / ((allTs[hi] - allTs[lo]) || 1)) * (comp[hi] - comp[lo]);
   };
-  const invX = (px) => {
-    const c = ((px - pad.l) / iw) * compSpan;
-    if (c <= 0) return ts[0] + c / (slopeAt(0) || 1);
-    if (c >= comp[n - 1]) return ts[n - 1] + (c - comp[n - 1]) / (slopeAt(n - 1) || 1);
+  /* обратное преобразование компресс-времени в реальное */
+  const timeAt = (c) => {
+    if (c <= comp[0]) return allTs[0] + c / (slopeAt(0) || 1);
+    if (c >= comp[n - 1]) return allTs[n - 1] + (c - comp[n - 1]) / (slopeAt(n - 1) || 1);
     let lo = 0, hi = n - 1;
     while (hi - lo > 1) {
       const mid = (lo + hi) >> 1;
       if (comp[mid] <= c) lo = mid; else hi = mid;
     }
-    return ts[lo] + ((c - comp[lo]) / ((comp[hi] - comp[lo]) || 1)) * (ts[hi] - ts[lo]);
+    return allTs[lo] + ((c - comp[lo]) / ((comp[hi] - comp[lo]) || 1)) * (allTs[hi] - allTs[lo]);
   };
-  return { X, invX, t0: ts[0], t1: ts[n - 1] + (compSpan - comp[n - 1]) / (slopeAt(n - 1) || 1), tLast: ts[n - 1] };
+
+  const first = Math.max(0, Math.min(i0, n - 1));
+  const lastIdx = Math.max(first, Math.min(i1, n) - 1);
+  const c0 = comp[first];
+  const cSpan = Math.max(1, comp[lastIdx] - c0) * 1.15; /* +15% воздуха справа */
+  const xAt = (c) => pad.l + ((c - c0) / cSpan) * iw;
+
+  const X = (t) => xAt(compAt(t));
+  const invX = (px) => timeAt(c0 + ((px - pad.l) / iw) * cSpan);
+  return {
+    X,
+    invX,
+    t0: allTs[first],
+    t1: allTs[lastIdx] + (cSpan - (comp[lastIdx] - c0)) / (slopeAt(lastIdx) || 1),
+    tLast: allTs[lastIdx],
+  };
 }
 
 function renderChart() {
@@ -1618,8 +1650,8 @@ function renderChart() {
   ctx.clearRect(0, 0, W, H);
 
   const iw = W - pad.l - pad.r;
-  /* ось времени со сжатием межсессионных и выходных разрывов — без «дыр» */
-  const axis = buildTimeAxis(pts.map((p) => p[0]), pad, iw);
+  /* ось со сжатием разрывов: сжатие по полной истории, окно — видимый диапазон */
+  const axis = buildTimeAxis(full.map((p) => p[0]), i0, i1, pad, iw);
   const X = axis.X;
   const invX = axis.invX;
   const t0 = axis.t0;
