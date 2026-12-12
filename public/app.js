@@ -227,6 +227,7 @@ const state = {
   drawings: null,       // {lines:[], levels:[]} для текущего тикера
   measure: null,        // {t1,p1,t2,p2} — измерение (сессия, не сохраняется)
   measureAnchor: null,  // первый якорь строящегося измерения
+  lastHeaderPrice: null, // последняя цена в шапке — для вспышки
   timerId: null,
   nextTickAt: 0,
   searchSeq: 0,
@@ -892,10 +893,15 @@ function removeSymbol(sym) {
    «Без группы» обновляется всегда. */
 function autoSymbols() {
   const active = new Set(state.userGroups.filter((g) => g.auto !== false).map((g) => g.id));
-  return state.symbols.filter((s) => {
+  const list = state.symbols.filter((s) => {
     const gid = state.assign[s];
     return gid == null || active.has(gid);
   });
+  /* открытый в панели тикер обновляем всегда — даже если его группа на паузе */
+  if (state.selected && state.symbols.includes(state.selected) && !list.includes(state.selected)) {
+    list.push(state.selected);
+  }
+  return list;
 }
 
 /* Тихая перезагрузка данных графика (без сброса зума/рисунков) —
@@ -964,7 +970,7 @@ async function refreshNow(fetchAll) {
       renderWatchlist();
       $('#lastUpdate').textContent = 'обновлено ' + new Date().toLocaleTimeString('ru-RU');
       if (state.selected) {
-        if (state.lastChart) renderDetailHeader(state.lastChart);
+        renderDetailHeader(state.lastChart); /* шапка — из свежих котировок */
         await refreshChartSilent(); /* свежие свечи без сброса зума */
       }
     } catch (err) {
@@ -1090,6 +1096,7 @@ function openDetail(symbol) {
   $('#detailPrice').textContent = '…';
   $('#detailChange').textContent = '';
   state.lastChart = null;
+  state.lastHeaderPrice = null;
   updateRangeBar();
   loadChart();
 }
@@ -1140,6 +1147,7 @@ async function loadChart() {
 }
 
 function renderDetailHeader(r) {
+  r = r || {}; /* шапку можно обновлять и без загруженного графика */
   const q = state.quotes.get(state.selected);
   const price = q && q.price != null ? q.price : r.price;
   const currency = (q && q.currency !== undefined) ? q.currency : r.currency;
@@ -1157,7 +1165,18 @@ function renderDetailHeader(r) {
   $('#detailName').textContent = name;
 
   const priceEl = $('#detailPrice');
-  priceEl.textContent = priceFmt(price, currency);
+  const newText = priceFmt(price, currency);
+  const prevPrice = state.lastHeaderPrice;
+  if (priceEl.textContent !== newText) {
+    priceEl.textContent = newText;
+    /* заметная вспышка при изменении цены */
+    if (prevPrice != null && price != null && price !== prevPrice) {
+      priceEl.classList.remove('flash-up', 'flash-down');
+      void priceEl.offsetWidth; /* перезапуск анимации */
+      priceEl.classList.add(price > prevPrice ? 'flash-up' : 'flash-down');
+    }
+  }
+  if (price != null) state.lastHeaderPrice = price;
 
   let change = null, pct = null;
   if (q && q.change != null) {
