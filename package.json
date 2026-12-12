@@ -5,7 +5,8 @@
   "description": "Мини-дашборд котировок: МосБиржа (MOEX ISS), СПБ Биржа и Yahoo Finance через локальный прокси, со свечами, индикаторами (RSI, MACD, EMA, объёмы) и аналитикой",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --test test/"
   },
   "engines": {
     "node": ">=18"

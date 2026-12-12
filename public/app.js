@@ -237,59 +237,14 @@ const hover = { idx: null };
 const drag = { symbol: null };
 const colDrag = { key: null };
 
-/* ================= Индикаторы ================= */
+/* ================= Чистая логика (public/lib/*) ================= */
 
-function calcEMA(closes, period) {
-  const out = new Array(closes.length).fill(null);
-  if (closes.length < period) return out;
-  let sum = 0;
-  for (let i = 0; i < period; i++) sum += closes[i];
-  let prev = sum / period;
-  out[period - 1] = prev;
-  const k = 2 / (period + 1);
-  for (let i = period; i < closes.length; i++) {
-    prev = closes[i] * k + prev * (1 - k);
-    out[i] = prev;
-  }
-  return out;
-}
-
-function calcRSI(closes, period = 22) {
-  const out = new Array(closes.length).fill(null);
-  if (closes.length <= period) return out;
-  let gains = 0, losses = 0;
-  for (let i = 1; i <= period; i++) {
-    const d = closes[i] - closes[i - 1];
-    if (d >= 0) gains += d; else losses -= d;
-  }
-  let avgG = gains / period;
-  let avgL = losses / period;
-  out[period] = avgL === 0 ? 100 : 100 - 100 / (1 + avgG / avgL);
-  for (let i = period + 1; i < closes.length; i++) {
-    const d = closes[i] - closes[i - 1];
-    const g = d > 0 ? d : 0;
-    const l = d < 0 ? -d : 0;
-    avgG = (avgG * (period - 1) + g) / period;
-    avgL = (avgL * (period - 1) + l) / period;
-    out[i] = avgL === 0 ? 100 : 100 - 100 / (1 + avgG / avgL);
-  }
-  return out;
-}
-
-function calcMACD(closes, fast = 12, slow = 26, signalPeriod = 9) {
-  const emaFast = calcEMA(closes, fast);
-  const emaSlow = calcEMA(closes, slow);
-  const macd = closes.map((_, i) =>
-    emaFast[i] != null && emaSlow[i] != null ? emaFast[i] - emaSlow[i] : null);
-  const signal = new Array(closes.length).fill(null);
-  const first = macd.findIndex((v) => v != null);
-  if (first >= 0 && macd.length - first >= signalPeriod) {
-    const sig = calcEMA(macd.slice(first).map((v) => (v == null ? 0 : v)), signalPeriod);
-    for (let i = 0; i < sig.length; i++) if (sig[i] != null) signal[first + i] = sig[i];
-  }
-  const hist = macd.map((v, i) => (v != null && signal[i] != null ? v - signal[i] : null));
-  return { macd, signal, hist };
-}
+const {
+  calcEMA, calcRSI, calcMACD,
+  buildTimeAxis,
+  segDist, distToLine, hitDrawing, applyDrawDrag,
+  evaluateAlert,
+} = window.StocksLib;
 
 /* ================= Canvas ================= */
 
@@ -904,6 +859,48 @@ function autoSymbols() {
   return list;
 }
 
+/* ---------- Единый цикл: состояние -> отрисовка ---------- */
+
+/**
+ * Применить свежие котировки к состоянию (с авто-резолвом биржи).
+ * Вся логика слияния — здесь, а не в сетевом коде.
+ */
+function applyQuotes(quotes) {
+  const map = new Map(state.quotes);
+  for (const q of quotes || []) {
+    let key = q.symbol;
+    if (q.resolved && q.resolved !== q.symbol) {
+      const i = state.symbols.indexOf(q.symbol);
+      if (i !== -1) {
+        state.symbols[i] = q.resolved;
+        if (state.assign[q.symbol] != null) state.assign[q.resolved] = state.assign[q.symbol];
+        delete state.assign[q.symbol];
+        saveLS(LS_SYMBOLS, state.symbols);
+        saveAssign();
+      }
+      key = q.resolved;
+      q.symbol = key;
+    }
+    map.set(key, q);
+  }
+  state.quotes = map;
+}
+
+/**
+ * Отрисовать весь видимый интерфейс из состояния.
+ * После любых изменений state достаточно вызвать renderAll() —
+ * больше не нужно помнить про каждый виджет отдельно.
+ */
+function renderAll(opts = {}) {
+  renderWatchlist();
+  renderAlertsBadge();
+  if (state.selected) {
+    renderDetailHeader(state.lastChart);
+    if (opts.chart && state.lastChart) renderChart();
+  }
+  if (!$('#alertsPanel').hidden) renderAlertsPanel();
+}
+
 /* Тихая перезагрузка данных графика (без сброса зума/рисунков) —
    вызывается вместе с обновлением котировок, чтобы график не «застывал». */
 let chartRefreshBusy = false;
@@ -930,8 +927,7 @@ async function refreshChartSilent() {
       }
     }
     state.lastChart = r;
-    renderChart();
-    renderDetailHeader(r);
+    renderAll({ chart: true });
     if (state.cutOpen) showCut();
   } catch { /* тихо: график остаётся с прежними данными */ }
   finally { chartRefreshBusy = false; }
@@ -944,33 +940,13 @@ async function refreshNow(fetchAll) {
     const url = '/api/quotes?symbols=' + encodeURIComponent(fetchSyms.join(','));
     try {
       const data = await fetchJSON(url);
-      /* слияние: котировки групп на паузе сохраняют последние значения */
-      const map = new Map(state.quotes);
-      for (const q of data.quotes || []) {
-        let key = q.symbol;
-        /* авто-резолв: сервер мог определить биржу — запоминаем на будущее */
-        if (q.resolved && q.resolved !== q.symbol) {
-          const i = state.symbols.indexOf(q.symbol);
-          if (i !== -1) {
-            state.symbols[i] = q.resolved;
-            if (state.assign[q.symbol] != null) state.assign[q.resolved] = state.assign[q.symbol];
-            delete state.assign[q.symbol];
-            saveLS(LS_SYMBOLS, state.symbols);
-            saveAssign();
-          }
-          key = q.resolved;
-          q.symbol = key;
-        }
-        map.set(key, q);
-      }
-      state.quotes = map;
+      applyQuotes(data.quotes); /* слияние + авто-резолв бирж */
       state.online = true;
       checkAlerts(); /* пороги алертов проверяем на каждом обновлении */
       maybeMigrateAssignments(); /* однократная раскладка по категориям бирж */
-      renderWatchlist();
+      renderAll(); /* весь UI из состояния — ничего не забыть */
       $('#lastUpdate').textContent = 'обновлено ' + new Date().toLocaleTimeString('ru-RU');
       if (state.selected) {
-        renderDetailHeader(state.lastChart); /* шапка — из свежих котировок */
         await refreshChartSilent(); /* свежие свечи без сброса зума */
       }
     } catch (err) {
@@ -1488,135 +1464,6 @@ function geomToData(g, px, py) {
   const y = Math.min(Math.max(py, g.priceTop), g.priceTop + g.priceH);
   const p = g.max - ((y - g.priceTop) / g.priceH) * (g.max - g.min);
   return { t, p };
-}
-
-/** Расстояние от точки до отрезка в пикселях. */
-function segDist(px, py, x1, y1, x2, y2) {
-  const dx = x2 - x1, dy = y2 - y1;
-  const len2 = dx * dx + dy * dy;
-  if (len2 === 0) return Math.hypot(px - x1, py - y1);
-  let t = ((px - x1) * dx + (py - y1) * dy) / len2;
-  t = Math.max(0, Math.min(1, t));
-  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
-}
-
-/** Расстояние до линии-отрезка (якоря время x цена) в пикселях. */
-function distToLine(g, L, px, py) {
-  return segDist(px, py, g.X(L.t1), g.Yp(L.p1), g.X(L.t2), g.Yp(L.p2));
-}
-
-/* ---------- Перетаскивание нарисованных объектов ---------- */
-
-/** Что под курсором: якорь линии (9px) > уровень (6px) > тело линии (7px). */
-function hitDrawing(g, px, py) {
-  if (!state.drawings) return null;
-  for (const L of state.drawings.lines) {
-    for (const side of [1, 2]) {
-      const ax = g.X(side === 1 ? L.t1 : L.t2);
-      const ay = g.Yp(side === 1 ? L.p1 : L.p2);
-      if (Math.hypot(ax - px, ay - py) <= 9) return { kind: 'anchor', line: L, side };
-    }
-  }
-  if (py >= g.priceTop - 3 && py <= g.priceTop + g.priceH + 3) {
-    for (const lv of state.drawings.levels) {
-      if (Math.abs(g.Yp(lv.p) - py) <= 6) return { kind: 'level', level: lv };
-    }
-  }
-  for (const L of state.drawings.lines) {
-    if (distToLine(g, L, px, py) <= 7) return { kind: 'line', line: L };
-  }
-  return null;
-}
-
-/** Применить текущее положение курсора к перетаскиваемому объекту. */
-function applyDrawDrag(d) {
-  const dd = state.drawDrag;
-  if (!dd) return;
-  if (dd.kind === 'anchor') {
-    if (dd.side === 1) { dd.line.t1 = d.t; dd.line.p1 = d.p; }
-    else { dd.line.t2 = d.t; dd.line.p2 = d.p; }
-  } else if (dd.kind === 'line') {
-    const dt = d.t - dd.start.t;
-    const dp = d.p - dd.start.p;
-    dd.line.t1 = dd.orig.t1 + dt;
-    dd.line.p1 = dd.orig.p1 + dp;
-    dd.line.t2 = dd.orig.t2 + dt;
-    dd.line.p2 = dd.orig.p2 + dp;
-  } else if (dd.kind === 'level') {
-    dd.level.p = d.p;
-  }
-}
-
-/**
- * Ось времени со сжатием «мёртвых» периодов: разрывы между свечами
- * (ночь, выходные, праздники) ограничиваются ~1.3 медианного шага.
- * Сжатие считается по ПОЛНОЙ истории, а окно [i0, i1] лишь выбирает
- * видимый диапазон — поэтому при зуме линии/якоря не «уезжают»
- * относительно свечей. Возвращает X(t), invX(px) и реальные времена
- * краёв области (с 15% «воздуха» справа).
- */
-function buildTimeAxis(allTs, i0, i1, pad, iw) {
-  const n = allTs.length;
-  if (n < 2) {
-    const X0 = () => pad.l + iw / 2;
-    return { X: X0, invX: () => allTs[0] || 0, t0: allTs[0] || 0, t1: allTs[0] || 0, tLast: allTs[0] || 0 };
-  }
-  const deltas = [];
-  for (let i = 1; i < n; i++) {
-    const d = allTs[i] - allTs[i - 1];
-    if (d > 0) deltas.push(d);
-  }
-  deltas.sort((a, b) => a - b);
-  const medStep = deltas.length ? deltas[Math.floor(deltas.length / 2)] : 86400000;
-  const gapCap = Math.max(1, medStep * 1.3);
-  const comp = new Array(n);
-  comp[0] = 0;
-  for (let i = 1; i < n; i++) {
-    comp[i] = comp[i - 1] + Math.min(allTs[i] - allTs[i - 1], gapCap);
-  }
-  const slopeAt = (i) => {
-    if (i + 1 < n) return (comp[i + 1] - comp[i]) / ((allTs[i + 1] - allTs[i]) || 1);
-    if (i > 0) return (comp[i] - comp[i - 1]) / ((allTs[i] - allTs[i - 1]) || 1);
-    return 1;
-  };
-  /* компресс-время произвольного момента (глобально, не зависит от окна) */
-  const compAt = (t) => {
-    if (t <= allTs[0]) return Math.max(0, (t - allTs[0]) * slopeAt(0));
-    if (t >= allTs[n - 1]) return comp[n - 1] + (t - allTs[n - 1]) * slopeAt(n - 1);
-    let lo = 0, hi = n - 1;
-    while (hi - lo > 1) {
-      const mid = (lo + hi) >> 1;
-      if (allTs[mid] <= t) lo = mid; else hi = mid;
-    }
-    return comp[lo] + ((t - allTs[lo]) / ((allTs[hi] - allTs[lo]) || 1)) * (comp[hi] - comp[lo]);
-  };
-  /* обратное преобразование компресс-времени в реальное */
-  const timeAt = (c) => {
-    if (c <= comp[0]) return allTs[0] + c / (slopeAt(0) || 1);
-    if (c >= comp[n - 1]) return allTs[n - 1] + (c - comp[n - 1]) / (slopeAt(n - 1) || 1);
-    let lo = 0, hi = n - 1;
-    while (hi - lo > 1) {
-      const mid = (lo + hi) >> 1;
-      if (comp[mid] <= c) lo = mid; else hi = mid;
-    }
-    return allTs[lo] + ((c - comp[lo]) / ((comp[hi] - comp[lo]) || 1)) * (allTs[hi] - allTs[lo]);
-  };
-
-  const first = Math.max(0, Math.min(i0, n - 1));
-  const lastIdx = Math.max(first, Math.min(i1, n) - 1);
-  const c0 = comp[first];
-  const cSpan = Math.max(1, comp[lastIdx] - c0) * 1.15; /* +15% воздуха справа */
-  const xAt = (c) => pad.l + ((c - c0) / cSpan) * iw;
-
-  const X = (t) => xAt(compAt(t));
-  const invX = (px) => timeAt(c0 + ((px - pad.l) / iw) * cSpan);
-  return {
-    X,
-    invX,
-    t0: allTs[first],
-    t1: allTs[lastIdx] + (cSpan - (comp[lastIdx] - c0)) / (slopeAt(lastIdx) || 1),
-    tLast: allTs[lastIdx],
-  };
 }
 
 function renderChart() {
@@ -2218,32 +2065,14 @@ function checkAlerts() {
     if (a.state !== 'active') continue;
     const q = state.quotes.get(a.symbol);
     if (!q || q.price == null) continue;
-    let hit = false;
-    let how = '';
-    if (a.dir === 'above') {
-      hit = q.price >= a.level;
-      how = 'поднялся выше';
-    } else if (a.dir === 'below') {
-      hit = q.price <= a.level;
-      how = 'опустился ниже';
-    } else if (a.dir === 'cross') {
-      /* пересечение: сработает при переходе цены на другую сторону уровня.
-         Сторона фиксируется по первому наблюдению (или после перевзведения). */
-      const side = q.price > a.level ? 'above' : 'below';
-      if (!a.startSide) {
-        a.startSide = side;
-        continue;
-      }
-      hit = side !== a.startSide;
-      how = q.price >= a.level ? 'пересёк снизу вверх' : 'пересёк сверху вниз';
-    }
-    if (!hit) continue;
+    const res = evaluateAlert(a, q.price);
+    if (!res.hit) continue;
     a.state = 'fired';
     a.firedAt = Date.now();
     a.priceAtFire = q.price;
     firedAny = true;
     state.alertsUnread += 1;
-    toast(`🔔 ${splitSymbol(a.symbol).display} ${how} ${numFull(a.level)} — сейчас ${priceFmt(q.price, q.currency)}`);
+    toast(`🔔 ${splitSymbol(a.symbol).display} ${res.how} ${numFull(a.level)} — сейчас ${priceFmt(q.price, q.currency)}`);
   }
   if (firedAny) {
     saveAlerts();
@@ -2682,7 +2511,7 @@ function bindEvents() {
 
     /* перетаскивание якоря линии, всей линии или уровня */
     if (state.drawDrag) {
-      applyDrawDrag(geomToData(g, mx, my));
+      applyDrawDrag(state.drawDrag, geomToData(g, mx, my));
       renderChart();
       return;
     }
@@ -2701,7 +2530,7 @@ function bindEvents() {
 
     /* подсказка курсора: за что можно потянуть */
     if (!state.drawTool) {
-      const target = hitDrawing(g, mx, my);
+      const target = hitDrawing(g, state.drawings, mx, my);
       canvas.style.cursor = target
         ? (target.kind === 'anchor' ? 'grab' : 'move')
         : 'crosshair';
@@ -2758,7 +2587,7 @@ function bindEvents() {
     const mx = e.clientX - rect.left;
     const my = e.clientY - rect.top;
     const g = state.chartGeom;
-    const target = hitDrawing(g, mx, my);
+    const target = hitDrawing(g, state.drawings, mx, my);
     if (target) {
       e.preventDefault();
       const d = geomToData(g, mx, my);
