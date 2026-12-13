@@ -832,6 +832,41 @@ button.rm:hover { color: var(--red); background: rgba(239, 68, 68, 0.12); }
   display: block;
 }
 .logo.has-img { background: #fff; }
+.logo { cursor: pointer; }
+.logo:hover { box-shadow: 0 0 0 2px rgba(45, 212, 191, 0.55); }
+
+/* палитра цвета значка */
+.logo-palette {
+  position: fixed;
+  z-index: 200;
+  display: grid;
+  grid-template-columns: repeat(6, 18px);
+  gap: 6px;
+  padding: 8px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: #0f172a;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+}
+.logo-swatch {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  cursor: pointer;
+  padding: 0;
+}
+.logo-swatch:hover { transform: scale(1.12); }
+.logo-swatch.active { outline: 2px solid #2dd4bf; outline-offset: 1px; }
+.logo-swatch-reset {
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
 .logo-lg {
   width: 26px;
   height: 26px;

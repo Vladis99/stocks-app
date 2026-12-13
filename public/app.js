@@ -122,6 +122,15 @@ const LS_DRAWINGS = 'stocks-app.drawings.v1';
 const LS_RANGE = 'stocks-app.range.v1';
 const LS_ALERTS = 'stocks-app.alerts.v1';
 const LS_LEFT_W = 'stocks-app.leftwidth.v1';
+const LS_LOGO_COLORS = 'stocks-app.logocolors.v1'; /* тикер -> цвет значка */
+
+/* Палитра для выбора цвета значка тикера (16 цветов + сброс) */
+const LOGO_PALETTE = [
+  '#ef4444', '#f97316', '#f59e0b', '#eab308',
+  '#84cc16', '#22c55e', '#10b981', '#14b8a6',
+  '#06b6d4', '#3b82f6', '#6366f1', '#8b5cf6',
+  '#a855f7', '#d946ef', '#ec4899', '#64748b',
+];
 
 /* Группы списка наблюдения — пользовательские: [{id, name, auto}].
    Создаются кнопкой «+ Группа», тикеры распределяются перетаскиванием.
@@ -256,6 +265,7 @@ const state = {
   alertsUnread: 0,      // сработавшие, не просмотренные
   userGroups: null,     // пользовательские группы: [{id, name, auto, seed?}]
   assign: {},           // symbol -> id группы (нет записи = «Без группы»)
+  logoColors: null,     // symbol -> цвет значка (выбирается кликом по логотипу)
   view: null,           // окно графика [i0, i1] при зуме (null = всё)
   priceZoom: 1,         // ручной масштаб цены (1 = авто-подгонка)
   axisDrag: null,       // перетаскивание ценовой/временной оси
@@ -1391,7 +1401,15 @@ function logoColor(sym) {
 function logoChip(symbol, extraClass) {
   const box = el('span', 'logo' + (extraClass ? ' ' + extraClass : ''));
   box.textContent = logoInitials(symbol);
-  box.style.background = logoColor(symbol);
+  const custom = state.logoColors ? state.logoColors[symbol] : null;
+  box.style.background = custom || logoColor(symbol);
+  if (custom) box.classList.add('custom');
+  box.title = 'Клик — выбрать цвет значка';
+  box.addEventListener('click', (e) => {
+    e.stopPropagation(); /* не открывать карточку тикера */
+    e.preventDefault();
+    openLogoPalette(symbol, box);
+  });
   const img = document.createElement('img');
   img.alt = '';
   img.decoding = 'async';
@@ -1401,6 +1419,54 @@ function logoChip(symbol, extraClass) {
   img.src = '/api/logo/' + encodeURIComponent(symbol);
   box.appendChild(img);
   return box;
+}
+
+/* ---------- Палитра цвета значка тикера ---------- */
+
+let logoPaletteEl = null;
+
+function closeLogoPalette() {
+  if (logoPaletteEl) { logoPaletteEl.remove(); logoPaletteEl = null; }
+}
+
+function setLogoColor(symbol, color) {
+  if (!state.logoColors) state.logoColors = {};
+  if (color) state.logoColors[symbol] = color;
+  else delete state.logoColors[symbol];
+  saveLS(LS_LOGO_COLORS, state.logoColors);
+  closeLogoPalette();
+  renderWatchlist();
+  renderDetailHeader(state.lastChart || {});
+}
+
+function openLogoPalette(symbol, anchor) {
+  if (logoPaletteEl && logoPaletteEl.dataset.symbol === symbol) { closeLogoPalette(); return; }
+  closeLogoPalette();
+  const pal = el('div', 'logo-palette');
+  pal.dataset.symbol = symbol;
+  const current = state.logoColors ? state.logoColors[symbol] : null;
+
+  for (const c of LOGO_PALETTE) {
+    const sw = el('button', 'logo-swatch' + (current === c ? ' active' : ''));
+    sw.style.background = c;
+    sw.title = c;
+    sw.addEventListener('click', (e) => { e.stopPropagation(); setLogoColor(symbol, c); });
+    pal.appendChild(sw);
+  }
+  const reset = el('button', 'logo-swatch logo-swatch-reset', '×');
+  reset.title = 'Сбросить цвет (вернуть автоматический)';
+  reset.addEventListener('click', (e) => { e.stopPropagation(); setLogoColor(symbol, null); });
+  pal.appendChild(reset);
+
+  document.body.appendChild(pal);
+  const r = anchor.getBoundingClientRect();
+  const pw = pal.offsetWidth || 180;
+  const ph = pal.offsetHeight || 80;
+  const left = Math.max(6, Math.min(r.left, window.innerWidth - pw - 6));
+  const top = (r.bottom + ph + 8 < window.innerHeight) ? r.bottom + 6 : Math.max(6, r.top - ph - 6);
+  pal.style.left = left + 'px';
+  pal.style.top = top + 'px';
+  logoPaletteEl = pal;
 }
 
 function renderDetailHeader(r) {
@@ -3200,6 +3266,7 @@ function bindEvents() {
       if (!e.target.closest('.alerts-wrap')) toggleAlertsPanel(false);
       if (!e.target.closest('.groups-wrap')) toggleGroupsPanel(false);
       if (!e.target.closest('#alertForm')) closeAlertForm();
+      if (!e.target.closest('.logo-palette') && !e.target.closest('.logo')) closeLogoPalette();
     }
   });
 
@@ -3596,6 +3663,11 @@ function init() {
     : [];
   state.alertsUnread = state.alerts.filter((a) => a.state === 'fired').length;
   renderAlertsBadge();
+
+  const savedLogoColors = loadLS(LS_LOGO_COLORS, {});
+  state.logoColors = (savedLogoColors && typeof savedLogoColors === 'object' && !Array.isArray(savedLogoColors))
+    ? savedLogoColors
+    : {};
 
   initUserGroups();
   initGroupMode();
