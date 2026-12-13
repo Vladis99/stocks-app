@@ -128,7 +128,6 @@ const SYMBOL_ALIASES = new Map(Object.entries({
   'MOEX:IRUS2': { to: 'MOEX:MCFTR', label: 'Индекс МосБиржи полной доходности (MCFTR)' },
   'HSI1!': { to: '^HSI', label: 'Hang Seng — спот-индекс вместо фьючерса' },
   BRENT: { to: 'BZ=F', label: 'Brent Crude Oil' },
-  BRENTUSDT: { to: 'BZ=F', label: 'Brent Crude Oil — нефть в USD (фьючерс BZ=F, а не токен Poloniex)' },
   UKOIL: { to: 'BZ=F', label: 'Brent Crude Oil' },
   WTI: { to: 'CL=F', label: 'WTI Crude Oil' },
   USOIL: { to: 'CL=F', label: 'WTI Crude Oil' },
@@ -159,7 +158,8 @@ function normalizeSymbolInput(raw) {
 /** Псевдоним -> поддерживаемый символ; null, если псевдонима нет. */
 function resolveSymbolAlias(raw) {
   const s = normalizeSymbolInput(raw);
-  if (!s || s === 'MX1!') return null; /* MX1! обрабатывается отдельно */
+  /* непрерывные фьючерсы MX1!, BR1! обрабатываются отдельным реестром */
+  if (!s || CONTINUOUS_FUTURES[s]) return null;
   const hit = SYMBOL_ALIASES.get(s);
   if (hit) return { from: s, to: hit.to, label: hit.label };
   if (/^(MOEX|SPB):/.test(s)) return null;
@@ -171,10 +171,6 @@ function resolveSymbolAlias(raw) {
   /* ES1!, CL1!, GC1! … — непрерывные фьючерсы TradingView */
   const fut = /^([A-Z0-9]{1,8})1!$/.exec(s);
   if (fut) return { from: s, to: fut[1] + '=F', label: fut[1] + ' — непрерывный фьючерс' };
-
-  /* BTCUSDT, ETHUSDT, SOLUSDT … — спот-пары в нотации криптобирж */
-  const pair = /^([A-Z0-9]{2,10})USDT$/.exec(s);
-  if (pair) return { from: s, to: pair[1] + '-USD', label: pair[1] + ' / USD — пара в нотации криптобиржи' };
   return null;
 }
 
@@ -774,23 +770,28 @@ async function moexSearch(q) {
 const MOEX_SEARCH_TYPES = new Set(['common_share', 'preferred_share', 'depositary_receipt', 'stock_index', 'currency']);
 
 /* ================================================================
- *  MX1! — непрерывный фьючерс на Индекс МосБиржи (MIX)
+ *  Непрерывные фьючерсы FORTS: MX1! (индекс МосБиржи) и BR1! (Brent)
  *
- *  Склеивает квартальные контракты MX (MXZ5, MXH6, MXM6, MXU6, MXZ6, ...)
- *  с рынка FORTS. Ролл на следующий контракт — за 2 дня до третьей
- *  пятницы месяца экспирации (март/июнь/сентябрь/декабрь; фактическая
- *  экспирация у MIX — третий четверг, ролл по ТЗ раньше).
- *  Разрыв контанго/бэквордации компенсируется true-backward adjustment:
- *  текущий сегмент остаётся в реальных ценах, более старые сдвигаются
- *  к его уровню через разрывы на стыках (серия непрерывна).
+ *  Оба тикера — склейка последовательных контрактов с рынка FORTS.
+ *  Разрыв контанго/бэквордации на стыке компенсируется true-backward
+ *  adjustment: текущий сегмент остаётся в реальных ценах, более старые
+ *  сдвигаются к его уровню через разрывы, серия получается непрерывной.
+ *
+ *  MX1! — квартальные контракты MX (MXZ6, MXH7, MXM7, MXU7, ...):
+ *    ролл за 2 дня до третьей пятницы месяца экспирации (экспирация
+ *    у MIX фактически третий четверг, ролл по ТЗ раньше).
+ *  BR1! — месячные контракты BR (BRF7, BRG7, ...), торгуются до первого
+ *    рабочего дня месяца экспирации: даты берём из ISS, ролл за 2 дня
+ *    до последнего дня торгов контракта.
  * ================================================================ */
 
 const FORTS_BASE = '/iss/engines/futures/markets/forts/boards/RFUD';
-const MX_ROLL_SHIFT = 2;             // за сколько дней до третьей пятницы ролл
+const CF_ROLL_SHIFT = 2;              // за сколько дней до экспирации ролл
+const CF_TTL = 60_000;
+const cfCache = new Map();            // 'MX1!:1mo' -> { at, data }
+
 const MX_ROLL_MONTHS = [2, 5, 8, 11]; // март/июнь/сентябрь/декабрь (JS-месяцы)
 const MX_MONTH_CODE = { 2: 'H', 5: 'M', 8: 'U', 11: 'Z' };
-const MX_TTL = 60_000;
-const mxCache = new Map(); // range -> { at, data }
 
 function thirdFridayDay(y, m0) {
   for (let d = 15; d <= 21; d++) {
@@ -801,7 +802,7 @@ function thirdFridayDay(y, m0) {
 
 /** Полночь МСК дня ролла: третья пятница месяца экспирации минус N дней. */
 function mxRollTs(y, m0) {
-  return Date.UTC(y, m0, thirdFridayDay(y, m0) - MX_ROLL_SHIFT) - 3 * 3600 * 1000;
+  return Date.UTC(y, m0, thirdFridayDay(y, m0) - CF_ROLL_SHIFT) - 3 * 3600 * 1000;
 }
 
 function mxSecid(y, m0) {
@@ -832,6 +833,21 @@ function mxSegments(fromTs) {
   return out;
 }
 
+/** Параллельная обработка списка с ограничением одновременных запросов. */
+async function mapPool(items, limit, fn) {
+  const out = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    for (;;) {
+      const i = next++;
+      if (i >= items.length) return;
+      out[i] = await fn(items[i]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return out;
+}
+
 /** Свечи ISS (акции/фьючерсы) окнами по календарным дням (лимит ~500). */
 async function issCandlesWindows(basePath, interval, fromDate, tillDate, perDay) {
   const out = [];
@@ -853,18 +869,103 @@ async function issCandlesWindows(basePath, interval, fromDate, tillDate, perDay)
   return out;
 }
 
-/** Котировка MX1!: текущий фронт-контракт с FORTS. */
-async function mxContinuousQuote() {
-  const segs = mxSegments(Date.now() - 7 * 86400000);
+/* ================================================================
+ *  BR1! — месячные контракты BR (BRF7, BRG7, …)
+ *  Экспирация приходится на начало месяца контракта, поэтому сектор
+ *  роллов строится по календарю; свечи истёкших контрактов ISS отдаёт.
+ * ================================================================ */
+
+const CF_MONTH_CODE = { 0: 'F', 1: 'G', 2: 'H', 3: 'J', 4: 'K', 5: 'M', 6: 'N', 7: 'Q', 8: 'U', 9: 'V', 10: 'X', 11: 'Z' };
+
+/** Начало месяца с поправкой на выходные (праздники РФ не учитываем:
+ *  сдвиг на день-два не ломает склейку — стык правится по фактическим close). */
+function firstBusinessDayTs(y, m0) {
+  for (let d = 1; d <= 8; d++) {
+    const wd = new Date(Date.UTC(y, m0, d)).getUTCDay();
+    if (wd !== 0 && wd !== 6) return Date.UTC(y, m0, d);
+  }
+  return Date.UTC(y, m0, 1);
+}
+
+function brRollTs(y, m0) {
+  return firstBusinessDayTs(y, m0) - CF_ROLL_SHIFT * 86400000 - 3 * 3600 * 1000;
+}
+
+function brSecid(y, m0) {
+  return 'BR' + CF_MONTH_CODE[m0] + String(y % 10);
+}
+
+/** Сегменты непрерывного ряда BR от fromTs до сейчас (от старых к новым).
+ *  Контракт с меткой месяца M экспирируется в начале месяца M, поэтому
+ *  фронтом он является в интервале [ролл(M-1), ролл(M)) — в отличие от
+ *  квартальных MIX, которые живут до конца своего месяца. */
+function brSegments(fromTs) {
+  const now = Date.now();
+  const out = [];
+  const months = [];
+  const d0 = new Date(fromTs);
+  for (let y = d0.getUTCFullYear() - 1; y <= d0.getUTCFullYear() + 2; y++) {
+    for (let m0 = 0; m0 < 12; m0++) months.push({ y, m0 });
+  }
+  months.sort((a, b) => brRollTs(a.y, a.m0) - brRollTs(b.y, b.m0));
+  let prev = fromTs;
+  for (let i = 1; i < months.length; i++) {
+    const m = months[i];
+    const roll = brRollTs(m.y, m.m0);
+    if (roll <= fromTs) continue;
+    const till = Math.min(roll, now);
+    if (till > prev) out.push({ secid: brSecid(m.y, m.m0), fromTs: prev, tillTs: till });
+    prev = Math.max(prev, roll);
+    if (roll >= now) break;
+  }
+  return out;
+}
+
+/* ================================================================
+ *  Реестр непрерывных тикеров
+ * ================================================================ */
+
+const CONTINUOUS_FUTURES = {
+  'MX1!': {
+    symbol: 'MX1!',
+    category: 'index',
+    currency: null, /* пункты индекса */
+    exchange: 'МосБиржа · FORTS',
+    shortName: (s) => (s.SHORTNAME || 'MIX') + ' · MX1!',
+    fullName: 'Фьючерс на Индекс МосБиржи (MIX), непрерывная склейка',
+    historyName: 'Фьючерс MIX · MX1! (непрерывный)',
+    rollNote: `ролл за ${CF_ROLL_SHIFT} дн. до 3-й пятницы`,
+    segments: async (fromTs) => mxSegments(fromTs),
+    search: /^mx/i,
+    searchName: 'Фьючерс MIX — Индекс МосБиржи (склейка контрактов)',
+  },
+  'BR1!': {
+    symbol: 'BR1!',
+    category: 'commodity',
+    currency: 'USD',
+    exchange: 'МосБиржа · FORTS',
+    shortName: (s) => (s.SHORTNAME || 'BR') + ' · BR1!',
+    fullName: 'Фьючерс на нефть Brent (BR), непрерывная склейка',
+    historyName: 'Фьючерс Brent · BR1! (непрерывный)',
+    rollNote: `ролл за ${CF_ROLL_SHIFT} дн. до последнего дня торгов`,
+    segments: async (fromTs) => brSegments(fromTs),
+    search: /^(br|brent|нефт)/i,
+    searchName: 'Фьючерс Brent — нефть (склейка контрактов)',
+  },
+};
+
+/** Котировка непрерывного тикера: текущий фронт-контракт с FORTS. */
+async function cfQuote(spec) {
+  const segs = await spec.segments(Date.now() - 7 * 86400000);
   const front = segs.length ? segs[segs.length - 1] : null;
-  if (!front) throw notFoundErr('Контракты MX недоступны');
+  if (!front) throw notFoundErr(`Контракты ${spec.symbol} недоступны`);
   const url = issUrl(`${FORTS_BASE}/securities/${front.secid}.json?iss.meta=off&iss.only=securities,marketdata`);
   const json = await getJSON(url, ISS_OPTS);
   const s = zipIss(json.securities)[0] || {};
   const md = zipIss(json.marketdata)[0] || {};
   const price = numOrNull(md.LAST);
   const previousClose = numOrNull(s.PREVPRICE) != null ? numOrNull(s.PREVPRICE) : numOrNull(s.PREVSETTLEPRICE);
-  if (price == null) throw notFoundErr('FORTS не вернул цену MX');
+  if (price == null) throw notFoundErr(`FORTS не вернул цену ${spec.symbol}`);
   const change = price != null && previousClose != null ? round2(price - previousClose) : null;
   const changePercent = change != null && previousClose ? round2((change / previousClose) * 100) : null;
 
@@ -882,12 +983,12 @@ async function mxContinuousQuote() {
   return {
     source: 'MOEX',
     notFound: false,
-    symbol: 'MX1!',
-    category: 'index',
-    name: (s.SHORTNAME || 'MIX') + ' · MX1!',
-    fullName: 'Фьючерс на Индекс МосБиржи (MIX), непрерывная склейка',
-    exchange: 'МосБиржа · FORTS',
-    currency: null, /* пункты индекса */
+    symbol: spec.symbol,
+    category: spec.category,
+    name: spec.shortName(s),
+    fullName: spec.fullName,
+    exchange: spec.exchange,
+    currency: spec.currency,
     price,
     previousClose,
     change,
@@ -915,26 +1016,30 @@ function mxCloseNear(points, targetTs, notLaterTs) {
   return best;
 }
 
-/** История MX1!: сегменты контрактов + backward adjustment. */
-async function mxContinuousHistory(range) {
-  const cached = mxCache.get(range);
-  if (cached && Date.now() - cached.at < MX_TTL) return cached.data;
+/** История непрерывного тикера: сегменты контрактов + backward adjustment. */
+async function cfHistory(spec, range) {
+  const cacheKey = `${spec.symbol}:${range}`;
+  const cached = cfCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < CF_TTL) return cached.data;
 
   const cfg = MOEX_RANGE[range] || MOEX_RANGE['1mo'];
   const fromTs = (cfg.days == null ? lastTradingDay() : daysAgo(cfg.days)).getTime();
-  const segments = mxSegments(fromTs);
+  const segments = await spec.segments(fromTs);
   const perDay = MOEX_PER_DAY[cfg.interval] || 17;
 
   const segArrays = [];
-  for (const seg of segments) {
+  const loaded = await mapPool(segments, 4, async (seg) => {
     try {
       const points = await issCandlesWindows(
         `${FORTS_BASE}/securities/${seg.secid}/candles.json`,
         cfg.interval, new Date(seg.fromTs), new Date(seg.tillTs + 86400000), perDay);
-      if (points.length) segArrays.push({ seg, points });
-    } catch { /* контракт недоступен — сегмент пропущен */ }
-  }
-  if (!segArrays.length) throw httpErr(503, 'Свечи контрактов MIX недоступны');
+      return points.length ? { seg, points } : null;
+    } catch {
+      return null; /* контракт недоступен — сегмент пропущен */
+    }
+  });
+  for (const item of loaded) if (item) segArrays.push(item);
+  if (!segArrays.length) throw httpErr(503, `Свечи контрактов ${spec.symbol} недоступны`);
 
   /* true-backward adjustment: свежий сегмент — реальные цены (сдвиг 0),
      каждый более старый подтягивается к уровню нового через разрыв ролла.
@@ -972,14 +1077,14 @@ async function mxContinuousHistory(range) {
 
   const data = {
     points,
-    currency: null,
-    name: 'Фьючерс MIX · MX1! (непрерывный)',
-    exchange: 'МосБиржа · FORTS',
+    currency: spec.currency,
+    name: spec.historyName,
+    exchange: spec.exchange,
     price: points.length ? points[points.length - 1][1] : null,
     previousClose: null,
-    chartSource: `MOEX ISS · склейка ${segArrays.length} контрактов, ролл за ${MX_ROLL_SHIFT} дн. до 3-й пятницы`,
+    chartSource: `MOEX ISS · склейка ${segArrays.length} контрактов, ${spec.rollNote}`,
   };
-  mxCache.set(range, { at: Date.now(), data });
+  cfCache.set(cacheKey, { at: Date.now(), data });
   return data;
 }
 
@@ -1203,14 +1308,15 @@ async function getQuoteCore(raw) {
   const rawUp = String(raw).toUpperCase();
   const parsed = parseSymbol(rawUp);
 
-  /* непрерывный фьючерс MX1! (склейка контрактов MIX) */
-  if (rawUp === 'MX1!') {
+  /* непрерывные фьючерсы FORTS: MX1! (MIX), BR1! (Brent) */
+  const cf = CONTINUOUS_FUTURES[rawUp];
+  if (cf) {
     try {
-      return await mxContinuousQuote();
+      return await cfQuote(cf);
     } catch (err) {
       if (err.code === 'NOT_FOUND') return { symbol: rawUp, notFound: true };
-      log(`FORTS недоступен для MX1!: ${err.message}`);
-      return { symbol: rawUp, unavailable: true, source: 'MOEX', exchange: 'МосБиржа · FORTS' };
+      log(`FORTS недоступен для ${rawUp}: ${err.message}`);
+      return { symbol: rawUp, unavailable: true, source: 'MOEX', exchange: cf.exchange };
     }
   }
 
@@ -1296,10 +1402,11 @@ async function getHistoryCore(raw, range) {
 
   const canonical = rng === '4h' ? '4h' : null;
 
-  /* непрерывный фьючерс MX1! */
-  if (rawUp === 'MX1!') {
+  /* непрерывные фьючерсы FORTS */
+  const cf = CONTINUOUS_FUTURES[rawUp];
+  if (cf) {
     try {
-      const data = await mxContinuousHistory(rng);
+      const data = await cfHistory(cf, rng);
       if (rng === '4h') data.points = aggregate4h(data.points);
       return {
         symbol: rawUp, range: rng,
@@ -1312,7 +1419,7 @@ async function getHistoryCore(raw, range) {
         nf.status = 404;
         throw nf;
       }
-      log(`История MX1! недоступна: ${err.message}`);
+      log(`История ${rawUp} недоступна: ${err.message}`);
       throw httpErr(503, `FORTS недоступен: ${err.message}`);
     }
   }
@@ -1433,15 +1540,17 @@ async function searchAll(q) {
   const primary = cyr ? [...mx, ...sp, ...yf] : [...yf, ...mx, ...sp];
   const seen = new Set();
   const items = [];
-  /* непрерывный фьючерс MX1! — по любому запросу про MX */
-  if (/^mx/i.test(q.trim())) {
+  /* непрерывные фьючерсы FORTS — по любому запросу про MX, BR, Brent … */
+  const qt = q.trim();
+  for (const spec of Object.values(CONTINUOUS_FUTURES)) {
+    if (!spec.search.test(qt)) continue;
     items.push({
-      symbol: 'MX1!',
-      name: 'Фьючерс MIX — Индекс МосБиржи (склейка контрактов)',
-      exchange: 'МосБиржа · FORTS',
+      symbol: spec.symbol,
+      name: spec.searchName,
+      exchange: spec.exchange,
       type: 'futures',
     });
-    seen.add('MX1!');
+    seen.add(spec.symbol);
   }
   /* псевдонимы TradingView: IRUS2, BRENT, USDRUBF … */
   const nq = normalizeSymbolInput(q);
