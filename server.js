@@ -119,6 +119,61 @@ function parseSymbol(raw) {
 }
 
 /* ================================================================
+ *  Псевдонимы тикеров: TradingView и «народные» названия
+ *  IRUS2, HSI1!, USDRUBF, BRENT … -> тикеры поддерживаемых источников.
+ * ================================================================ */
+
+const SYMBOL_ALIASES = new Map(Object.entries({
+  IRUS2: { to: 'MOEX:MCFTR', label: 'Индекс МосБиржи полной доходности (MCFTR)' },
+  'MOEX:IRUS2': { to: 'MOEX:MCFTR', label: 'Индекс МосБиржи полной доходности (MCFTR)' },
+  'HSI1!': { to: '^HSI', label: 'Hang Seng — спот-индекс вместо фьючерса' },
+  BRENT: { to: 'BZ=F', label: 'Brent Crude Oil' },
+  UKOIL: { to: 'BZ=F', label: 'Brent Crude Oil' },
+  WTI: { to: 'CL=F', label: 'WTI Crude Oil' },
+  USOIL: { to: 'CL=F', label: 'WTI Crude Oil' },
+  GOLD: { to: 'GC=F', label: 'Gold futures' },
+  SILVER: { to: 'SI=F', label: 'Silver futures' },
+  COPPER: { to: 'HG=F', label: 'Copper futures' },
+  NATGAS: { to: 'NG=F', label: 'Natural Gas futures' },
+  SPX: { to: '^GSPC', label: 'S&P 500' },
+  US500: { to: '^GSPC', label: 'S&P 500' },
+  NDX: { to: '^NDX', label: 'Nasdaq 100' },
+  US100: { to: '^NDX', label: 'Nasdaq 100' },
+  DJI: { to: '^DJI', label: 'Dow Jones Industrial Average' },
+  US30: { to: '^DJI', label: 'Dow Jones Industrial Average' },
+  NIKKEI: { to: '^N225', label: 'Nikkei 225' },
+  JP225: { to: '^N225', label: 'Nikkei 225' },
+  DAX: { to: '^GDAXI', label: 'DAX' },
+  DE40: { to: '^GDAXI', label: 'DAX' },
+  FTSE: { to: '^FTSE', label: 'FTSE 100' },
+  UK100: { to: '^FTSE', label: 'FTSE 100' },
+  HSI: { to: '^HSI', label: 'Hang Seng' },
+  VIX: { to: '^VIX', label: 'CBOE Volatility Index' },
+}));
+
+function normalizeSymbolInput(raw) {
+  return String(raw || '').trim().toUpperCase().replace(/\s+/g, '');
+}
+
+/** Псевдоним -> поддерживаемый символ; null, если псевдонима нет. */
+function resolveSymbolAlias(raw) {
+  const s = normalizeSymbolInput(raw);
+  if (!s || s === 'MX1!') return null; /* MX1! обрабатывается отдельно */
+  const hit = SYMBOL_ALIASES.get(s);
+  if (hit) return { from: s, to: hit.to, label: hit.label };
+  if (/^(MOEX|SPB):/.test(s)) return null;
+
+  /* USDRUBF, EURUSDF … — непрерывные валютные фьючерсы TradingView */
+  const cur = /^([A-Z]{6})F$/.exec(s);
+  if (cur) return { from: s, to: cur[1] + '=X', label: cur[1] + ' — валютная пара' };
+
+  /* ES1!, CL1!, GC1! … — непрерывные фьючерсы TradingView */
+  const fut = /^([A-Z0-9]{1,8})1!$/.exec(s);
+  if (fut) return { from: s, to: fut[1] + '=F', label: fut[1] + ' — непрерывный фьючерс' };
+  return null;
+}
+
+/* ================================================================
  *  HTTP-клиент
  * ================================================================ */
 
@@ -1118,7 +1173,24 @@ function hourTail(points) {
  *  Единая выдача котировок и историй
  * ================================================================ */
 
+/**
+ * Котировка с учётом псевдонимов: IRUS2 -> MOEX:MCFTR, HSI1! -> ^HSI,
+ * USDRUBF -> USDRUB=X, BRENT -> BZ=F. В ответе — поля resolved и alias,
+ * чтобы интерфейс показал, во что превратился тикер.
+ */
 async function getQuote(raw) {
+  const input = normalizeSymbolInput(raw);
+  const alias = resolveSymbolAlias(input);
+  const q = await getQuoteCore(alias ? alias.to : input);
+  if (alias && q) {
+    q.resolved = alias.to;
+    q.alias = alias.from;
+    q.aliasLabel = alias.label;
+  }
+  return q;
+}
+
+async function getQuoteCore(raw) {
   const rawUp = String(raw).toUpperCase();
   const parsed = parseSymbol(rawUp);
 
@@ -1198,6 +1270,17 @@ async function getQuote(raw) {
 }
 
 async function getHistory(raw, range) {
+  const input = normalizeSymbolInput(raw);
+  const alias = resolveSymbolAlias(input);
+  const data = await getHistoryCore(alias ? alias.to : input, range);
+  if (alias && data) {
+    data.resolved = alias.to;
+    data.alias = alias.from;
+  }
+  return data;
+}
+
+async function getHistoryCore(raw, range) {
   const rawUp = String(raw).toUpperCase();
   const parsed = parseSymbol(rawUp);
   const rng = RANGES.includes(range) ? range : '4h';
@@ -1229,10 +1312,21 @@ async function getHistory(raw, range) {
   if (parsed.source === 'MOEX') {
     try {
       const data = await moexHistory(parsed.ticker, rng);
-      if (rng === '4h') data.points = aggregate4h(data.points);
+      let interval = canonical || (MOEX_RANGE[rng] || MOEX_RANGE['1mo']).label;
+      /* у некоторых индексов (например, MCFTR) нет интрадей-свечей —
+         показываем дневную историю вместо пустого графика */
+      if (!data.points.length && (rng === '1d' || rng === '1h' || rng === '4h')) {
+        const daily = await moexHistory(parsed.ticker, '1y');
+        if (daily.points.length) {
+          data.points = daily.points;
+          interval = '1d';
+          data.fallbackRange = '1y';
+        }
+      }
+      if (rng === '4h' && !data.fallbackRange) data.points = aggregate4h(data.points);
       return {
         symbol: rawUp, range: rng,
-        interval: canonical || (MOEX_RANGE[rng] || MOEX_RANGE['1mo']).label,
+        interval,
         chartSource: 'MOEX ISS',
         ...data,
       };
@@ -1340,6 +1434,34 @@ async function searchAll(q) {
     });
     seen.add('MX1!');
   }
+  /* псевдонимы TradingView: IRUS2, BRENT, USDRUBF … */
+  const nq = normalizeSymbolInput(q);
+  if (nq.length >= 2) {
+    for (const [from, a] of SYMBOL_ALIASES) {
+      const hay = (from + ' ' + a.label).toLowerCase();
+      if (!(from.startsWith(nq) || (nq.length >= 4 && hay.includes(nq.toLowerCase())))) continue;
+      if (seen.has(a.to.toUpperCase())) continue;
+      seen.add(a.to.toUpperCase());
+      items.push({
+        symbol: a.to,
+        name: `${a.label} · ${from}`,
+        exchange: 'TradingView-псевдоним',
+        type: 'alias',
+      });
+      if (items.length >= 10) break;
+    }
+  }
+  const directAlias = resolveSymbolAlias(q);
+  if (directAlias && !seen.has(directAlias.to.toUpperCase()) && items.length < 10) {
+    seen.add(directAlias.to.toUpperCase());
+    items.push({
+      symbol: directAlias.to,
+      name: `${directAlias.label} · ${directAlias.from}`,
+      exchange: 'Псевдоним',
+      type: 'alias',
+    });
+  }
+
   for (const it of primary) {
     if (!it || !it.symbol || seen.has(it.symbol.toUpperCase())) continue;
     seen.add(it.symbol.toUpperCase());

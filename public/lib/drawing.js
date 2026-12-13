@@ -51,8 +51,41 @@
   }
 
   /**
+   * Что под курсором у линейки: якорь (10px) или сама рамка.
+   * @param {object} g геометрия графика
+   * @param {{t1:number,p1:number,t2:number,p2:number}} m измерение
+   */
+  function hitMeasure(g, m, px, py) {
+    if (!m) return null;
+    const x1 = g.X(m.t1), y1 = g.Yp(m.p1);
+    const x2 = g.X(m.t2), y2 = g.Yp(m.p2);
+    for (const side of [1, 2]) {
+      const ax = side === 1 ? x1 : x2;
+      const ay = side === 1 ? y1 : y2;
+      if (Math.hypot(ax - px, ay - py) <= 10) return { kind: 'measure-anchor', side, measure: m };
+    }
+    const bx = Math.min(x1, x2), by = Math.min(y1, y2);
+    const bw = Math.abs(x2 - x1), bh = Math.abs(y2 - y1);
+    if (px >= bx - 4 && px <= bx + bw + 4 && py >= by - 4 && py <= by + bh + 4) {
+      return { kind: 'measure', measure: m };
+    }
+    return null;
+  }
+
+  /**
+   * Первая линейка под курсором из массива измерений.
+   */
+  function hitAnyMeasure(g, measures, px, py) {
+    for (const m of measures || []) {
+      const hit = hitMeasure(g, m, px, py);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  /**
    * Применить точку курсора (в данных: {t, p}) к перетаскиваемому объекту.
-   * Мутирует объект линии/уровня — сохранение делает вызывающий код.
+   * Мутирует объект линии/уровня/линейки — сохранение делает вызывающий код.
    */
   function applyDrawDrag(dd, d) {
     if (!dd) return;
@@ -68,8 +101,20 @@
       dd.line.p2 = dd.orig.p2 + dp;
     } else if (dd.kind === 'level') {
       dd.level.p = d.p;
+    } else if (dd.kind === 'measure-anchor') {
+      const m = dd.measure;
+      if (dd.side === 1) { m.t1 = d.t; m.p1 = d.p; }
+      else { m.t2 = d.t; m.p2 = d.p; }
+    } else if (dd.kind === 'measure') {
+      const m = dd.measure;
+      const dt = d.t - dd.start.t;
+      const dp = d.p - dd.start.p;
+      m.t1 = dd.orig.t1 + dt;
+      m.p1 = dd.orig.p1 + dp;
+      m.t2 = dd.orig.t2 + dt;
+      m.p2 = dd.orig.p2 + dp;
     }
   }
 
-  return { segDist, distToLine, hitDrawing, applyDrawDrag };
+  return { segDist, distToLine, hitDrawing, hitMeasure, hitAnyMeasure, applyDrawDrag };
 });

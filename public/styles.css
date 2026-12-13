@@ -112,8 +112,8 @@ select:focus { outline: none; border-color: var(--accent); }
 /* ---------- Карточки ---------- */
 
 main {
-  max-width: 1560px;
-  margin: 0 auto;
+  max-width: none;
+  margin: 0;
   padding: 22px 16px 40px;
   display: grid;
   gap: 20px;
@@ -125,6 +125,18 @@ main {
   main {
     grid-template-columns: var(--left-col, 680px) 7px minmax(0, 1fr);
     align-items: start;
+  }
+  /* список наблюдения — на всю доступную высоту экрана, прокрутка внутри */
+  #watchCard {
+    display: flex;
+    flex-direction: column;
+    height: calc(100vh - 116px);
+    min-height: 460px;
+  }
+  #watchCard .table-wrap {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
   }
   main .detail {
     position: sticky;
@@ -265,6 +277,9 @@ table.watch {
   border-collapse: collapse;
   font-size: 12.5px;
 }
+table.watch.fixed-layout { table-layout: fixed; }
+table.watch.fixed-layout th,
+table.watch.fixed-layout td { overflow: hidden; text-overflow: ellipsis; }
 
 table.watch th {
   text-align: left;
@@ -276,7 +291,33 @@ table.watch th {
   padding: 6px 8px;
   border-bottom: 1px solid var(--border);
   white-space: nowrap;
+  position: relative;
 }
+
+/* ручка изменения ширины колонки */
+.col-grip {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 7px;
+  height: 100%;
+  cursor: col-resize;
+  z-index: 4;
+}
+.col-grip::after {
+  content: '';
+  position: absolute;
+  top: 20%;
+  bottom: 20%;
+  right: 0;
+  width: 1px;
+  background: transparent;
+  transition: background 0.12s;
+}
+.col-grip:hover::after,
+.col-grip.active::after { background: var(--accent); }
+body.col-resizing { cursor: col-resize; }
+body.col-resizing * { cursor: col-resize !important; }
 
 table.watch td {
   padding: 5px 8px;
@@ -296,8 +337,10 @@ table.watch tbody tr:last-child td { border-bottom: none; }
 
 tr.group-head td {
   background: #0d1522;
-  padding: 6px 8px 5px;
+  padding: 11px 10px 7px 14px;
+  border-top: 1px solid rgba(79, 140, 255, 0.22);
   border-bottom: 1px solid var(--border);
+  box-shadow: inset 3px 0 0 rgba(79, 140, 255, 0.5);
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.07em;
@@ -305,8 +348,24 @@ tr.group-head td {
   display: flex;
   align-items: center;
   gap: 8px;
+  cursor: pointer;
 }
+tr.group-head:first-child td { border-top: none; }
+.group-head .group-caret {
+  width: 12px;
+  color: var(--muted);
+  font-size: 10px;
+  transition: transform 0.15s;
+}
+tr.group-head.collapsed .group-caret { transform: rotate(-90deg); }
+tr.group-head:hover td { background: #101a2b; }
 .group-head .group-title { color: #9db2c9; }
+
+/* вложенность: строки группы сдвинуты вправо и соединены направляющей */
+table.watch tbody tr.row.in-group > td:first-child {
+  padding-left: 28px;
+  box-shadow: inset 2px 0 0 rgba(79, 140, 255, 0.26);
+}
 .group-head .group-count {
   margin-left: 8px;
   display: inline-block;
@@ -368,45 +427,105 @@ table.watch th.drop-right { box-shadow: inset -2px 0 0 var(--accent); }
 .cols-panel .btn { margin-top: 8px; }
 .btn.small { padding: 5px 10px; font-size: 12px; }
 
-.group-new-panel {
+.groups-wrap { position: relative; }
+.group-mode-label select { max-width: 120px; }
+
+.groups-panel {
   position: absolute;
   top: calc(100% + 6px);
   right: 0;
   z-index: 75;
+  width: min(320px, 92vw);
   background: #0e1728;
   border: 1px solid var(--border);
   border-radius: 10px;
   box-shadow: 0 14px 34px rgba(0, 0, 0, 0.5);
-  padding: 8px;
-  display: flex;
-  gap: 8px;
-  align-items: center;
+  padding: 10px;
 }
-.group-new-panel input {
+
+.groups-panel-title {
+  margin: 0 0 7px 4px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.groups-list {
+  list-style: none;
+  margin: 0 0 9px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 300px;
+  overflow-y: auto;
+}
+
+.group-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 6px;
+  border-radius: 7px;
+}
+.group-row:hover { background: #16233c; }
+.group-row .gname {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  color: var(--text);
+}
+.group-row .gcount {
+  min-width: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 16px;
+  text-align: center;
+}
+
+.groups-panel .gact {
+  background: none;
+  border: none;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 2px 5px;
+  border-radius: 6px;
+}
+.groups-panel .gact:hover { color: var(--text); background: rgba(148, 163, 184, 0.15); }
+.groups-panel .gact.on { color: #2dd4bf; }
+
+.groups-add {
+  display: flex;
+  gap: 6px;
+  padding-top: 9px;
+  border-top: 1px solid var(--border);
+}
+.groups-add input {
+  flex: 1;
+  min-width: 0;
   background: #0c1322;
   border: 1px solid var(--border);
   border-radius: 8px;
   color: var(--text);
   padding: 7px 9px;
   font-size: 13px;
-  width: 170px;
 }
-
-.group-new-wrap { position: relative; }
-
-.group-tools { margin-left: auto; display: flex; gap: 4px; }
-
-.gtool {
-  background: none;
-  border: none;
+.groups-add input:focus { outline: none; border-color: var(--accent); }
+.groups-note {
   color: var(--muted);
-  cursor: pointer;
   font-size: 12px;
-  padding: 2px 6px;
-  border-radius: 6px;
+  line-height: 1.45;
+  padding: 2px 4px;
 }
-.gtool:hover { color: var(--text); background: rgba(148, 163, 184, 0.15); }
-.gtool.on { color: #2dd4bf; }
 
 /* ---------- Алерты по цене ---------- */
 
@@ -798,16 +917,7 @@ button.rm:hover { color: var(--red); background: rgba(239, 68, 68, 0.12); }
 
 .pill.neutral { background: rgba(148, 163, 184, 0.13); color: var(--muted); }
 
-/* ---------- Подвал и тосты ---------- */
-
-.foot {
-  max-width: 1040px;
-  margin: 0 auto;
-  padding: 0 16px 32px;
-  color: var(--muted);
-  font-size: 12.5px;
-  line-height: 1.55;
-}
+/* ---------- Тосты ---------- */
 
 #toasts {
   position: fixed;

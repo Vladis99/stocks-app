@@ -146,6 +146,7 @@ const GROUP_SEED = [
 /* Колонки списка наблюдения: порядок — перетаскиванием заголовков,
    видимость — меню «Колонки»; выбор сохраняется. */
 const LS_COLS = 'stocks-app.columns.v1';
+const LS_COL_WIDTHS = 'stocks-app.colwidths.v1';
 const COLUMNS = [
   { key: 'symbol', label: 'Тикер', fixed: true },
   { key: 'name', label: 'Название' },
@@ -161,6 +162,25 @@ const COLUMNS = [
 ];
 /* «Диапазон» скрыт по умолчанию (компактность); включается в меню «Колонки» */
 const DEFAULT_HIDDEN = ['range'];
+/* Ширина колонок: пока пользователь не тянул ручки, таблица
+   раскладывается автоматически; после первого изменения ширины
+   фиксируем текущие пиксели и дальше храним их. */
+const COL_MIN_WIDTH = 44;
+/* Группировка списка: по классу актива / свои группы / без групп */
+const LS_GROUP_MODE = 'stocks-app.groupmode.v1';
+const LS_COLLAPSED = 'stocks-app.collapsed.v1';
+const LS_AUTO_PAUSED = 'stocks-app.autopaused.v1';
+
+const AUTO_GROUPS = [
+  { key: 'index', name: 'Индексы' },
+  { key: 'russia', name: 'Акции РФ' },
+  { key: 'america', name: 'Акции США' },
+  { key: 'china', name: 'Акции Азии' },
+  { key: 'forex', name: 'Валюта' },
+  { key: 'commodity', name: 'Сырьё и фьючерсы' },
+  { key: 'crypto', name: 'Криптовалюты' },
+  { key: 'other', name: 'Прочее' },
+];
 
 const INTERVALS = [
   { v: 5, label: '5 сек' },
@@ -213,19 +233,26 @@ const state = {
   assign: {},           // symbol -> id группы (нет записи = «Без группы»)
   colOrder: null,       // порядок колонок таблицы
   colHidden: null,      // Set скрытых колонок
+  colWidths: null,      // {key: px} — ширины колонок (null = авто)
+  groupMode: 'auto',    // 'auto' | 'manual' | 'none'
+  collapsed: null,      // Set свёрнутых групп
+  autoPaused: null,     // Set категорий на паузе (авто-группировка)
   cutOpen: false,       // открыт ли авторазрез
   alerts: [],           // алерты по цене: {id, symbol, level, dir, state, firedAt, priceAtFire}
   alertsUnread: 0,      // сработавшие, не просмотренные
   userGroups: null,     // пользовательские группы: [{id, name, auto, seed?}]
   assign: {},           // symbol -> id группы (нет записи = «Без группы»)
   view: null,           // окно графика [i0, i1] при зуме (null = всё)
+  priceZoom: 1,         // ручной масштаб цены (1 = авто-подгонка)
+  axisDrag: null,       // перетаскивание ценовой/временной оси
   drawTool: null,       // 'line' | 'level' | null
   drawPts: [],          // якоря строящейся линии
   drawCursor: null,     // позиция курсора в режиме рисования
   panning: null,        // сдвиг графика мышью
-  drawDrag: null,       // перетаскивание якоря/линии/уровня
+  drawDrag: null,       // перетаскивание якоря/линии/уровня/линейки
+  suppressDrawClick: false, // после перетаскивания не создавать новый объект
   drawings: null,       // {lines:[], levels:[]} для текущего тикера
-  measure: null,        // {t1,p1,t2,p2} — измерение (сессия, не сохраняется)
+  measures: [],         // измерения-линейки: [{t1,p1,t2,p2}] (сессия, не сохраняются)
   measureAnchor: null,  // первый якорь строящегося измерения
   lastHeaderPrice: null, // последняя цена в шапке — для вспышки
   timerId: null,
@@ -242,7 +269,7 @@ const colDrag = { key: null };
 const {
   calcEMA, calcRSI, calcMACD,
   buildTimeAxis,
-  segDist, distToLine, hitDrawing, applyDrawDrag,
+  segDist, distToLine, hitDrawing, hitMeasure, hitAnyMeasure, applyDrawDrag,
   evaluateAlert,
 } = window.StocksLib;
 
@@ -279,8 +306,13 @@ function roundRect(ctx, x, y, w, h, r) {
 /* ---------- Спарклайн (мини-график дня) ---------- */
 
 function drawSpark(canvas, points, up) {
-  if (!points || points.length < 2) return;
   const W = 80, H = 22;
+  if (!points || points.length < 2) {
+    /* пустой мини-график всё равно должен занимать 80×22, иначе canvas
+       растянет строку до своих 300×150 по умолчанию */
+    setupCanvas(canvas, W, H);
+    return;
+  }
   const ctx = setupCanvas(canvas, W, H);
   const vals = points.map((p) => p[1]);
   let min = Math.min(...vals), max = Math.max(...vals);
@@ -378,9 +410,12 @@ function symbolsOfGroup(gid) {
    бросок на строку другой группы переносит тикер туда. */
 function moveSymbol(src, target, before) {
   if (!src || src === target) return;
+  /* в авто-режиме группы равны классу актива — перенос между разными
+     классами не имеет смысла, разрешаем только порядок внутри группы */
+  if (state.groupMode === 'auto' && categoryOf(src) !== categoryOf(target)) return;
   const srcG = state.assign[src];
   const tgtG = state.assign[target];
-  if (srcG !== tgtG) {
+  if (state.groupMode === 'manual' && srcG !== tgtG) {
     if (tgtG == null) delete state.assign[src];
     else state.assign[src] = tgtG;
     saveAssign();
@@ -398,7 +433,7 @@ function moveSymbol(src, target, before) {
 
 /* Перенос тикера на заголовок группы — в начало группы. */
 function moveToGroup(src, gid) {
-  if (!src) return;
+  if (!src || state.groupMode !== 'manual') return;
   if (gid == null) delete state.assign[src];
   else state.assign[src] = gid;
   saveAssign();
@@ -420,6 +455,149 @@ function clearDropHints() {
 
 function saveCols() {
   saveLS(LS_COLS, { order: state.colOrder, hidden: [...state.colHidden] });
+}
+
+/* ---------- Ширина колонок: ручки на заголовках ---------- */
+
+/* Запасные ширины для колонок, которые стали видимы уже после того,
+   как пользователь один раз зафиксировал ширины. */
+const COL_FALLBACK_WIDTH = {
+  symbol: 92, name: 150, price: 100, change: 84, pct: 72, fourPct: 64,
+  hourPct: 64, range: 170, spark4h: 90, sparkHour: 90, rm: 32,
+};
+
+function saveColWidths() { saveLS(LS_COL_WIDTHS, state.colWidths); }
+
+function initColumnWidths() {
+  const saved = loadLS(LS_COL_WIDTHS, null);
+  if (!saved || typeof saved !== 'object' || Array.isArray(saved)) {
+    state.colWidths = null;
+    return;
+  }
+  const valid = new Set(COLUMNS.map((c) => c.key));
+  const out = {};
+  for (const [key, w] of Object.entries(saved)) {
+    if (!valid.has(key)) continue;
+    const n = Number(w);
+    if (Number.isFinite(n) && n > 0) out[key] = Math.max(COL_MIN_WIDTH, Math.round(n));
+  }
+  state.colWidths = Object.keys(out).length ? out : null;
+}
+
+function applyColWidths() {
+  const table = $('table.watch');
+  const cg = $('#watchCols');
+  if (!table || !cg) return;
+  cg.textContent = '';
+  if (!state.colWidths) {
+    table.classList.remove('fixed-layout');
+    table.style.width = '';
+    table.style.minWidth = '';
+    return;
+  }
+  table.classList.add('fixed-layout');
+  let total = 0;
+  for (const col of visibleColumns()) {
+    const w = state.colWidths[col.key] || COL_FALLBACK_WIDTH[col.key] || 90;
+    total += w;
+    const c = document.createElement('col');
+    c.style.width = w + 'px';
+    cg.appendChild(c);
+  }
+  /* фиксированные ширины не растягиваем; если карточка шире — пусть
+     таблица заполнит её, но колонки не «прыгают» при перетаскивании */
+  table.style.width = total + 'px';
+  table.style.minWidth = '100%';
+}
+
+/* Перед первым изменением ширины фиксируем текущую раскладку в пикселях,
+   чтобы дальше тянуть колонки без скачка. */
+function freezeColumnWidths() {
+  if (state.colWidths) return;
+  const widths = {};
+  for (const th of $$('#watchHead th')) {
+    if (!th.dataset.col) continue;
+    widths[th.dataset.col] = Math.max(COL_MIN_WIDTH, Math.round(th.getBoundingClientRect().width));
+  }
+  state.colWidths = widths;
+  saveColWidths();
+}
+
+function startColumnResize(key, e) {
+  e.preventDefault();
+  e.stopPropagation();
+  freezeColumnWidths();
+  const th = e.currentTarget.closest('th');
+  const grip = e.currentTarget;
+  const startX = e.clientX;
+  const startW = state.colWidths[key] || (th ? th.getBoundingClientRect().width : COL_FALLBACK_WIDTH[key] || 90);
+  grip.classList.add('active');
+  document.body.classList.add('col-resizing');
+  if (th) th.draggable = false;
+
+  const move = (ev) => {
+    state.colWidths[key] = Math.max(COL_MIN_WIDTH, Math.round(startW + (ev.clientX - startX)));
+    applyColWidths();
+  };
+  const up = () => {
+    window.removeEventListener('mousemove', move);
+    grip.classList.remove('active');
+    document.body.classList.remove('col-resizing');
+    if (th) th.draggable = true;
+    saveColWidths();
+  };
+  window.addEventListener('mousemove', move);
+  window.addEventListener('mouseup', up, { once: true });
+}
+
+function resetColumnWidth(key) {
+  if (!state.colWidths) return;
+  delete state.colWidths[key];
+  if (!Object.keys(state.colWidths).length) state.colWidths = null;
+  saveColWidths();
+  applyColWidths();
+}
+
+function resetAllColumnWidths() {
+  state.colWidths = null;
+  saveColWidths();
+  applyColWidths();
+}
+
+/* Автоширина: временный клон таблицы без фиксированных ширин сам
+   подстраивается под содержимое — снимаем с него размеры колонок. */
+function autoFitColumns() {
+  const table = $('table.watch');
+  if (!table) return;
+  const cols = visibleColumns();
+  const clone = table.cloneNode(true);
+  clone.classList.remove('fixed-layout');
+  clone.removeAttribute('style');
+  clone.style.position = 'absolute';
+  clone.style.left = '-10000px';
+  clone.style.top = '0';
+  clone.style.width = 'auto';
+  clone.style.visibility = 'hidden';
+  const cg = clone.querySelector('colgroup');
+  if (cg) cg.remove();
+  for (const r of clone.querySelectorAll('tr.group-head')) r.remove();
+  document.body.appendChild(clone);
+
+  const head = clone.querySelector('#watchHead');
+  const widths = {};
+  for (let i = 0; i < cols.length; i++) {
+    const col = cols[i];
+    const th = head && head.children[i];
+    const w = th ? th.getBoundingClientRect().width : (COL_FALLBACK_WIDTH[col.key] || 90);
+    const min = col.key === 'rm' ? 26 : COL_MIN_WIDTH;
+    const maxAllowed = col.key === 'name' ? 320 : 260;
+    widths[col.key] = Math.max(min, Math.min(maxAllowed, Math.ceil(w) + 2));
+  }
+  clone.remove();
+
+  state.colWidths = widths;
+  saveColWidths();
+  applyColWidths();
 }
 
 function initColumns() {
@@ -459,8 +637,20 @@ function renderTableHead() {
       th.draggable = true;
       bindHeaderDnD(th, col.key);
     }
+    if (col.key !== 'rm') {
+      const grip = el('span', 'col-grip');
+      grip.title = 'Потяните, чтобы изменить ширину колонки · двойной клик — авто';
+      grip.addEventListener('mousedown', (e) => startColumnResize(col.key, e));
+      grip.addEventListener('dblclick', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        resetColumnWidth(col.key);
+      });
+      th.appendChild(grip);
+    }
     tr.appendChild(th);
   }
+  applyColWidths();
 }
 
 function bindHeaderDnD(th, key) {
@@ -543,6 +733,15 @@ function buildColsPanel() {
     renderWatchlist();
   });
   panel.appendChild(reset);
+
+  const resetW = el('button', 'btn small', 'Сбросить ширины');
+  resetW.title = 'Вернуть автоматическую ширину колонок';
+  resetW.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    resetAllColumnWidths();
+  });
+  panel.appendChild(resetW);
 }
 
 function toggleColsPanel(show) {
@@ -554,22 +753,77 @@ function toggleColsPanel(show) {
 
 /* ================= Список наблюдения ================= */
 
+/* Категория тикера для авто-группировки: из котировки, а до её загрузки —
+   по эвристике (чтобы группы не прыгали). */
+function categoryOf(symbol) {
+  const q = state.quotes.get(symbol);
+  return (q && q.category) || guessCategory(symbol);
+}
+
+function isCollapsed(key) {
+  return state.collapsed && state.collapsed.has(key);
+}
+
+function toggleGroupCollapsed(key) {
+  if (!state.collapsed) state.collapsed = new Set();
+  if (state.collapsed.has(key)) state.collapsed.delete(key);
+  else state.collapsed.add(key);
+  saveLS(LS_COLLAPSED, [...state.collapsed]);
+  renderWatchlist();
+}
+
+/* Строки внутри группы помечаем классом — по нему рисуется отступ
+   и направляющая линия, чтобы было видно вложенность. */
+function appendGroupRows(body, symbols) {
+  for (const symbol of symbols) {
+    const row = buildRow(symbol, state.quotes.get(symbol));
+    row.classList.add('in-group');
+    body.appendChild(row);
+  }
+}
+
 function renderWatchlist() {
   const body = $('#watchBody');
   body.textContent = '';
   $('#emptyState').hidden = state.symbols.length > 0;
 
-  /* пользовательские группы — видны всегда (даже пустые), чтобы можно было
-     перетащить тикеры; порядок = порядок создания */
-  for (const g of state.userGroups) {
-    const syms = symbolsOfGroup(g.id);
-    body.appendChild(buildGroupHead(g, syms.length, false));
-    for (const symbol of syms) body.appendChild(buildRow(symbol, state.quotes.get(symbol)));
-  }
-  const unassigned = symbolsOfGroup(null);
-  if (unassigned.length) {
-    body.appendChild(buildGroupHead({ id: null, name: 'Без группы', auto: true }, unassigned.length, true));
-    for (const symbol of unassigned) body.appendChild(buildRow(symbol, state.quotes.get(symbol)));
+  if (state.groupMode === 'none') {
+    for (const symbol of state.symbols) body.appendChild(buildRow(symbol, state.quotes.get(symbol)));
+  } else if (state.groupMode === 'auto') {
+    /* Общепринятый вид: разделы по классу актива в фиксированном порядке,
+       пустые скрыты, заголовок сворачивает раздел. */
+    const buckets = new Map(AUTO_GROUPS.map((g) => [g.key, []]));
+    for (const symbol of state.symbols) {
+      const cat = categoryOf(symbol);
+      const key = buckets.has(cat) ? cat : 'other';
+      buckets.get(key).push(symbol);
+    }
+    for (const g of AUTO_GROUPS) {
+      const syms = buckets.get(g.key);
+      if (!syms.length) continue;
+      const groupKey = 'auto:' + g.key;
+      body.appendChild(buildGroupHead(g, syms.length, false, groupKey));
+      if (!isCollapsed(groupKey)) {
+        appendGroupRows(body, syms);
+      }
+    }
+  } else {
+    /* ручные группы — видны всегда (даже пустые), чтобы можно было
+       перетащить тикеры; порядок = порядок создания */
+    for (const g of state.userGroups) {
+      const syms = symbolsOfGroup(g.id);
+      body.appendChild(buildGroupHead(g, syms.length, false, g.id));
+      if (!isCollapsed(g.id)) {
+        appendGroupRows(body, syms);
+      }
+    }
+    const unassigned = symbolsOfGroup(null);
+    if (unassigned.length) {
+      body.appendChild(buildGroupHead({ id: null, name: 'Без группы', auto: true }, unassigned.length, true, 'unassigned'));
+      if (!isCollapsed('unassigned')) {
+        appendGroupRows(body, unassigned);
+      }
+    }
   }
 
   const newPrices = new Map();
@@ -579,73 +833,31 @@ function renderWatchlist() {
   state.lastPrices = newPrices;
 }
 
-function buildGroupHead(g, count, isUnassigned) {
+function buildGroupHead(g, count, isUnassigned, groupKey) {
   const tr = el('tr', 'group-head');
+  const key = groupKey != null ? groupKey : (isUnassigned ? 'unassigned' : g.id);
+  if (isCollapsed(key)) tr.classList.add('collapsed');
   const td = el('td');
   td.colSpan = visibleColumns().length;
+  td.appendChild(el('span', 'group-caret', '▾'));
   td.appendChild(el('span', 'group-title', g.name));
   td.appendChild(el('span', 'group-count', String(count)));
+  td.addEventListener('click', () => toggleGroupCollapsed(key));
+  tr.title = isCollapsed(key) ? 'Развернуть группу' : 'Свернуть группу';
 
-  if (!isUnassigned) {
-    const tools = el('span', 'group-tools');
-    /* пауза/пуск автообновления котировок группы */
-    const autoBtn = el('button', 'gtool' + (g.auto ? ' on' : ''), g.auto ? '⏸' : '▶');
-    autoBtn.title = g.auto
-      ? 'Автообновление котировок группы включено — клик: пауза'
-      : 'Котировки группы на паузе — клик: обновлять автоматически';
-    autoBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      g.auto = !g.auto;
-      saveUserGroups();
-      renderWatchlist();
-      toast(g.auto
-        ? `Группа «${g.name}» — автообновление включено`
-        : `Группа «${g.name}» на паузе (кнопка «Обновить» обновит вручную)`);
-    });
-    tools.appendChild(autoBtn);
-
-    const ren = el('button', 'gtool', '✎');
-    ren.title = 'Переименовать группу';
-    ren.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const name = window.prompt('Название группы', g.name);
-      if (name && name.trim()) {
-        g.name = name.trim();
-        saveUserGroups();
-        renderWatchlist();
-      }
-    });
-    tools.appendChild(ren);
-
-    const del = el('button', 'gtool', '✕');
-    del.title = 'Удалить группу (тикеры останутся «Без группы»)';
-    del.addEventListener('click', (e) => {
-      e.stopPropagation();
-      let moved = 0;
-      for (const s of state.symbols) {
-        if (state.assign[s] === g.id) { delete state.assign[s]; moved += 1; }
-      }
-      state.userGroups = state.userGroups.filter((t) => t !== g);
-      saveUserGroups();
-      saveAssign();
-      renderWatchlist();
-      if (moved) toast(`Группа «${g.name}» удалена — ${moved} тикер(ов) без группы`);
-    });
-    tools.appendChild(del);
-
-    td.appendChild(tools);
-  }
   tr.appendChild(td);
 
-  /* приём перетаскивания: перенос тикера в эту группу (в начало) */
+  /* приём перетаскивания: перенос тикера в эту группу (в начало) —
+     только в ручном режиме */
   tr.addEventListener('dragover', (e) => {
-    if (!drag.symbol) return;
+    if (state.groupMode !== 'manual' || !drag.symbol) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = 'move';
     tr.classList.add('drop-into');
   });
   tr.addEventListener('dragleave', () => tr.classList.remove('drop-into'));
   tr.addEventListener('drop', (e) => {
+    if (state.groupMode !== 'manual') return;
     e.preventDefault();
     tr.classList.remove('drop-into');
     if (drag.symbol) moveToGroup(drag.symbol, isUnassigned ? null : g.id);
@@ -803,6 +1015,7 @@ function buildRow(symbol, q) {
   });
   tr.addEventListener('dragover', (e) => {
     if (!drag.symbol || drag.symbol === symbol) return;
+    if (state.groupMode === 'auto' && categoryOf(drag.symbol) !== categoryOf(symbol)) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = 'move';
     const rect = tr.getBoundingClientRect();
@@ -845,14 +1058,21 @@ function removeSymbol(sym) {
 /* ================= Обновление котировок ================= */
 
 /* Тикеры для автообновления: паузные группы исключаются,
-   «Без группы» обновляется всегда. */
+   «Без группы» обновляется всегда; открытый тикер — всегда. */
 function autoSymbols() {
-  const active = new Set(state.userGroups.filter((g) => g.auto !== false).map((g) => g.id));
-  const list = state.symbols.filter((s) => {
-    const gid = state.assign[s];
-    return gid == null || active.has(gid);
-  });
-  /* открытый в панели тикер обновляем всегда — даже если его группа на паузе */
+  let list;
+  if (state.groupMode === 'auto') {
+    const paused = state.autoPaused || new Set();
+    list = state.symbols.filter((s) => !paused.has(categoryOf(s)));
+  } else if (state.groupMode === 'none') {
+    list = state.symbols.slice();
+  } else {
+    const active = new Set(state.userGroups.filter((g) => g.auto !== false).map((g) => g.id));
+    list = state.symbols.filter((s) => {
+      const gid = state.assign[s];
+      return gid == null || active.has(gid);
+    });
+  }
   if (state.selected && state.symbols.includes(state.selected) && !list.includes(state.selected)) {
     list.push(state.selected);
   }
@@ -867,6 +1087,7 @@ function autoSymbols() {
  */
 function applyQuotes(quotes) {
   const map = new Map(state.quotes);
+  const aliasNotes = new Set();
   for (const q of quotes || []) {
     let key = q.symbol;
     if (q.resolved && q.resolved !== q.symbol) {
@@ -878,12 +1099,14 @@ function applyQuotes(quotes) {
         saveLS(LS_SYMBOLS, state.symbols);
         saveAssign();
       }
+      if (q.alias) aliasNotes.add(`${q.alias} → ${q.resolved}`);
       key = q.resolved;
       q.symbol = key;
     }
     map.set(key, q);
   }
   state.quotes = map;
+  for (const note of aliasNotes) toast(`Тикер ${note}`);
 }
 
 /**
@@ -1063,8 +1286,9 @@ function openDetail(symbol) {
   hideCut();
   state.drawings = drawingsFor(symbol);
   state.view = null;
+  state.priceZoom = 1;
   state.drawPts = [];
-  state.measure = null;
+  state.measures = [];
   state.measureAnchor = null;
   setDrawTool(null);
   $('#detailSymbol').textContent = splitSymbol(symbol).display;
@@ -1103,6 +1327,14 @@ async function loadChart() {
     }
     if (state.selected !== symbol || state.range !== range) return; // ответ устарел
     if (r.resolved && r.resolved !== symbol) state.selected = r.resolved;
+    /* источник отдал дневную историю вместо интрадей — переключаем панель */
+    if (r.fallbackRange && state.range !== r.fallbackRange && r.points && r.points.length) {
+      const prev = RANGES.find((x) => x.key === r.range);
+      state.range = r.fallbackRange;
+      saveLS(LS_RANGE, state.range);
+      updateRangeBar();
+      toast(`Для ${splitSymbol(state.selected).display} нет свечей ${prev ? prev.label : r.range} — открыт дневной график`);
+    }
     state.lastChart = r;
     state.view = null;
     state.drawPts = [];
@@ -1466,6 +1698,14 @@ function geomToData(g, px, py) {
   return { t, p };
 }
 
+/** Какая ось под курсором: 'price' (слева, где цены), 'time' (снизу) или null. */
+function axisHit(g, px, py) {
+  if (!g) return null;
+  if (px <= g.pad.l + 2 && py >= g.priceTop && py <= g.priceTop + g.priceH) return 'price';
+  if (py >= g.H - g.pad.b - 2 && px >= g.pad.l && px <= g.W - g.pad.r) return 'time';
+  return null;
+}
+
 function renderChart() {
   const r = state.lastChart;
   const wrap = $('#chartWrap');
@@ -1554,6 +1794,14 @@ function renderChart() {
   if (ema50) for (const v of ema50) if (v != null) { if (v < min) min = v; if (v > max) max = v; }
   const padY = (max - min) * 0.08 || Math.abs(max) * 0.001 || 1;
   min -= padY; max += padY;
+  /* ручной вертикальный масштаб: растягиваем/сжимаем диапазон вокруг центра */
+  const pz = state.priceZoom || 1;
+  if (pz !== 1) {
+    const mid = (min + max) / 2;
+    const half = ((max - min) / 2) * pz;
+    min = mid - half;
+    max = mid + half;
+  }
   const Yp = (v) => priceTop + (1 - (v - min) / (max - min)) * priceH;
 
   /* сетка + подписи Y */
@@ -1749,9 +1997,8 @@ function renderChart() {
       ctx.setLineDash([]);
     }
   }
-  /* измерение: рамка между якорями + проценты */
-  const MS = state.measure;
-  if (MS) {
+  /* измерения: рамки между якорями + проценты */
+  for (const MS of state.measures) {
     const x1 = X(MS.t1), x2 = X(MS.t2);
     const y1 = Yp(MS.p1), y2 = Yp(MS.p2);
     const bx = Math.min(x1, x2), by = Math.min(y1, y2);
@@ -1816,12 +2063,12 @@ function renderChart() {
   ctx.restore();
 
   /* подсказка масштаба */
-  if (state.view) {
+  if (state.view || (state.priceZoom || 1) !== 1) {
     ctx.font = '10px system-ui, sans-serif';
     ctx.textAlign = 'right';
     ctx.textBaseline = 'top';
     ctx.fillStyle = '#7c8aa0';
-    ctx.fillText(`свечей: ${pts.length}/${full.length} · двойной клик — сброс`, W - pad.r - 4, priceTop + 4);
+    ctx.fillText(`свечей: ${pts.length}/${full.length} · оси тянутся · 2×клик — сброс`, W - pad.r - 4, priceTop + 4);
   }
 
   /* последняя цена: пунктир + тег справа */
@@ -2361,22 +2608,22 @@ function buildIndicatorBar() {
   bar.appendChild(el('span', 'ind-label', 'инструменты:'));
   const lineBtn = el('button', 'ind-btn tool-btn', '✏ Линия');
   lineBtn.dataset.tool = 'line';
-  lineBtn.title = 'Трендовая линия: два клика по графику; концы тянутся (длина и наклон). Esc — выйти';
+  lineBtn.title = 'Трендовая линия: два клика по графику; линия и концы перетаскиваются, Ctrl+перетаскивание — копия. Esc — выйти';
   lineBtn.addEventListener('click', () => setDrawTool(state.drawTool === 'line' ? null : 'line'));
   bar.appendChild(lineBtn);
 
   const levelBtn = el('button', 'ind-btn tool-btn', '─ Уровень');
   levelBtn.dataset.tool = 'level';
-  levelBtn.title = 'Горизонтальный уровень: один клик по графику';
+  levelBtn.title = 'Горизонтальный уровень: один клик по графику; перетаскивается мышью, Ctrl+перетаскивание — копия';
   levelBtn.addEventListener('click', () => setDrawTool(state.drawTool === 'level' ? null : 'level'));
   bar.appendChild(levelBtn);
 
   const clrBtn = el('button', 'ind-btn', '🗑');
-  clrBtn.title = 'Удалить все линии и уровни этого тикера';
+  clrBtn.title = 'Удалить все линии, уровни и линейку этого тикера';
   clrBtn.addEventListener('click', () => {
     if (!state.drawings) return;
     state.drawings = { lines: [], levels: [] };
-    state.measure = null;
+    state.measures = [];
     state.measureAnchor = null;
     saveDrawings();
     renderChart();
@@ -2385,7 +2632,7 @@ function buildIndicatorBar() {
 
   const measureBtn = el('button', 'ind-btn tool-btn', '📏');
   measureBtn.dataset.tool = 'measure';
-  measureBtn.title = 'Измерить: два клика — рамка с процентами, дельтой и числом свечей';
+  measureBtn.title = 'Измерить: два клика — рамка с процентами, дельтой и числом свечей; рамка и углы перетаскиваются, Ctrl+перетаскивание — копия, ПКМ — убрать';
   measureBtn.addEventListener('click', () => setDrawTool(state.drawTool === 'measure' ? null : 'measure'));
   bar.appendChild(measureBtn);
 
@@ -2420,23 +2667,171 @@ function buildChips() {
   }
 }
 
-/* ---------- Создание своей группы ---------- */
+/* ---------- Управление группами ---------- */
 
-function createGroupFromInput() {
-  const inp = $('#groupNewName');
-  const name = inp.value.trim();
-  if (!name) { toast('Введите название группы'); return; }
+function addGroup(name) {
+  const value = String(name || '').trim();
+  if (!value) { toast('Введите название группы'); return false; }
   state.userGroups.push({
     id: 'g' + Date.now() + Math.floor(Math.random() * 1000),
-    name,
+    name: value,
     auto: true,
     seed: null,
   });
   saveUserGroups();
-  inp.value = '';
-  $('#groupNewPanel').hidden = true;
   renderWatchlist();
-  toast(`Группа «${name}» создана — перетащите в неё тикеры`);
+  buildGroupsPanel();
+  toast(`Группа «${value}» создана — перетащите в неё тикеры`);
+  return true;
+}
+
+function autoGroupKey(symbol) {
+  const cat = categoryOf(symbol);
+  return AUTO_GROUPS.some((g) => g.key === cat) ? cat : 'other';
+}
+
+function buildGroupsPanel() {
+  const panel = $('#groupsPanel');
+  if (!panel) return;
+  panel.textContent = '';
+
+  if (state.groupMode === 'auto') {
+    panel.appendChild(el('div', 'groups-panel-title', 'Разделы по классу'));
+    panel.appendChild(el('div', 'groups-note', 'Разделы создаются автоматически. Можно поставить любой на паузу автообновления.'));
+    const ul = el('ul', 'groups-list');
+    for (const def of AUTO_GROUPS) {
+      const count = state.symbols.filter((s) => autoGroupKey(s) === def.key).length;
+      if (!count) continue;
+      const li = el('li', 'group-row');
+      li.appendChild(el('span', 'gname', def.name));
+      li.appendChild(el('span', 'gcount', String(count)));
+      const paused = !!(state.autoPaused && state.autoPaused.has(def.key));
+      const auto = el('button', 'gact' + (paused ? '' : ' on'), paused ? '▶' : '⏸');
+      auto.title = paused
+        ? `Раздел «${def.name}» на паузе — включить автообновление`
+        : `Автообновление раздела «${def.name}» включено — поставить на паузу`;
+      auto.addEventListener('click', () => {
+        if (!state.autoPaused) state.autoPaused = new Set();
+        if (paused) state.autoPaused.delete(def.key);
+        else state.autoPaused.add(def.key);
+        saveLS(LS_AUTO_PAUSED, [...state.autoPaused]);
+        renderWatchlist();
+        buildGroupsPanel();
+      });
+      li.appendChild(auto);
+      ul.appendChild(li);
+    }
+    if (!ul.children.length) ul.appendChild(el('li', 'groups-note', 'В списке пока нет тикеров.'));
+    panel.appendChild(ul);
+    return;
+  }
+
+  if (state.groupMode === 'none') {
+    panel.appendChild(el('div', 'groups-panel-title', 'Группы'));
+    panel.appendChild(el('div', 'groups-note', 'Группировка выключена. Включите «по классу» или «свои» в селекторе рядом.'));
+    return;
+  }
+
+  panel.appendChild(el('div', 'groups-panel-title', 'Свои группы'));
+  const ul = el('ul', 'groups-list');
+  for (const g of state.userGroups) {
+    const li = el('li', 'group-row');
+    li.appendChild(el('span', 'gname', g.name));
+    li.appendChild(el('span', 'gcount', String(symbolsOfGroup(g.id).length)));
+
+    const auto = el('button', 'gact' + (g.auto !== false ? ' on' : ''), g.auto !== false ? '⏸' : '▶');
+    auto.title = g.auto !== false
+      ? 'Автообновление группы включено — поставить на паузу'
+      : 'Группа на паузе — включить автообновление';
+    auto.addEventListener('click', () => {
+      g.auto = g.auto === false;
+      saveUserGroups();
+      renderWatchlist();
+      buildGroupsPanel();
+    });
+    li.appendChild(auto);
+
+    const ren = el('button', 'gact', '✎');
+    ren.title = 'Переименовать группу';
+    ren.addEventListener('click', () => {
+      const name = window.prompt('Название группы', g.name);
+      if (!name || !name.trim() || name.trim() === g.name) return;
+      g.name = name.trim();
+      saveUserGroups();
+      renderWatchlist();
+      buildGroupsPanel();
+    });
+    li.appendChild(ren);
+
+    const del = el('button', 'gact', '✕');
+    del.title = 'Удалить группу (тикеры останутся «Без группы»)';
+    del.addEventListener('click', () => {
+      let moved = 0;
+      for (const s of state.symbols) {
+        if (state.assign[s] === g.id) { delete state.assign[s]; moved += 1; }
+      }
+      state.userGroups = state.userGroups.filter((t) => t !== g);
+      saveUserGroups();
+      saveAssign();
+      renderWatchlist();
+      buildGroupsPanel();
+      toast(moved
+        ? `Группа «${g.name}» удалена — ${moved} тикер(ов) без группы`
+        : `Группа «${g.name}» удалена`);
+    });
+    li.appendChild(del);
+    ul.appendChild(li);
+  }
+  if (!state.userGroups.length) ul.appendChild(el('li', 'groups-note', 'Групп пока нет — создайте ниже.'));
+  panel.appendChild(ul);
+
+  const addRow = el('div', 'groups-add');
+  const inp = el('input');
+  inp.placeholder = 'Новая группа';
+  const ok = el('button', 'btn small', 'Добавить');
+  const submit = () => {
+    if (addGroup(inp.value)) inp.value = '';
+  };
+  ok.addEventListener('click', submit);
+  inp.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') submit();
+  });
+  addRow.appendChild(inp);
+  addRow.appendChild(ok);
+  panel.appendChild(addRow);
+}
+
+function toggleGroupsPanel(show) {
+  const panel = $('#groupsPanel');
+  if (!panel) return;
+  if (show == null) show = panel.hidden;
+  if (show) buildGroupsPanel();
+  panel.hidden = !show;
+}
+
+/* ---------- Режим группировки ---------- */
+
+function initGroupMode() {
+  const saved = loadLS(LS_GROUP_MODE, 'auto');
+  state.groupMode = ['auto', 'manual', 'none'].includes(saved) ? saved : 'auto';
+  const collapsed = loadLS(LS_COLLAPSED, []);
+  state.collapsed = new Set(Array.isArray(collapsed) ? collapsed.map(String) : []);
+  const paused = loadLS(LS_AUTO_PAUSED, []);
+  state.autoPaused = new Set(Array.isArray(paused) ? paused.map(String) : []);
+}
+
+function updateGroupModeUi() {
+  const sel = $('#groupModeSelect');
+  if (sel) sel.value = state.groupMode;
+}
+
+function setGroupMode(mode) {
+  if (!['auto', 'manual', 'none'].includes(mode) || state.groupMode === mode) return;
+  state.groupMode = mode;
+  saveLS(LS_GROUP_MODE, mode);
+  updateGroupModeUi();
+  renderWatchlist();
+  if (!$('#groupsPanel').hidden) buildGroupsPanel();
 }
 
 /* ================= Инициализация ================= */
@@ -2460,15 +2855,13 @@ function bindEvents() {
 
   $('#refreshBtn').addEventListener('click', () => refreshNow(true)); /* вручную — все группы */
 
-  $('#groupNewBtn').addEventListener('click', (e) => {
+  $('#autoColsBtn').addEventListener('click', autoFitColumns);
+
+  $('#groupModeSelect').addEventListener('change', (e) => setGroupMode(e.target.value));
+
+  $('#groupsBtn').addEventListener('click', (e) => {
     e.stopPropagation();
-    const p = $('#groupNewPanel');
-    p.hidden = !p.hidden;
-    if (!p.hidden) $('#groupNewName').focus();
-  });
-  $('#groupNewOk').addEventListener('click', createGroupFromInput);
-  $('#groupNewName').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') createGroupFromInput();
+    toggleGroupsPanel();
   });
 
   $('#colsBtn').addEventListener('click', (e) => {
@@ -2488,7 +2881,7 @@ function bindEvents() {
     if (e.target && e.target.closest) {
       if (!e.target.closest('.cols-wrap')) toggleColsPanel(false);
       if (!e.target.closest('.alerts-wrap')) toggleAlertsPanel(false);
-      if (!e.target.closest('.group-new-wrap')) $('#groupNewPanel').hidden = true;
+      if (!e.target.closest('.groups-wrap')) toggleGroupsPanel(false);
       if (!e.target.closest('#alertForm')) closeAlertForm();
     }
   });
@@ -2509,6 +2902,23 @@ function bindEvents() {
     const mx = e.clientX - rect.left;
     const my = e.clientY - rect.top;
 
+    /* перетаскивание оси: вертикальная — масштаб цены, горизонтальная — время */
+    if (state.axisDrag) {
+      const ad = state.axisDrag;
+      if (ad.kind === 'price') {
+        const dy = ad.startY - e.clientY;
+        state.priceZoom = Math.max(0.15, Math.min(8, ad.startZoom * Math.exp(dy * 0.007)));
+      } else {
+        const dx = e.clientX - ad.startX;
+        let count = Math.round(ad.startCount * Math.exp(-dx * 0.006));
+        count = Math.max(15, Math.min(ad.fullLen, count));
+        state.view = count >= ad.fullLen ? null : [ad.fullLen - count, ad.fullLen];
+      }
+      hover.idx = null;
+      renderChart();
+      return;
+    }
+
     /* перетаскивание якоря линии, всей линии или уровня */
     if (state.drawDrag) {
       applyDrawDrag(state.drawDrag, geomToData(g, mx, my));
@@ -2528,15 +2938,24 @@ function bindEvents() {
       return;
     }
 
-    /* подсказка курсора: за что можно потянуть */
-    if (!state.drawTool) {
-      const target = hitDrawing(g, state.drawings, mx, my);
-      canvas.style.cursor = target
-        ? (target.kind === 'anchor' ? 'grab' : 'move')
-        : 'crosshair';
-    } else {
-      canvas.style.cursor = 'crosshair';
+    /* подсказка курсора на осях: цена тянется вверх/вниз, время — влево/вправо */
+    const ax = axisHit(g, mx, my);
+    if (ax) {
+      canvas.style.cursor = ax === 'price' ? 'ns-resize' : 'ew-resize';
+      if (hover.idx != null || state.drawCursor) {
+        hover.idx = null;
+        state.drawCursor = null;
+        renderChart();
+      }
+      return;
     }
+
+    /* подсказка курсора: за что можно потянуть (линейка, линия, якорь, уровень) */
+    const mTarget = hitAnyMeasure(g, state.measures, mx, my);
+    const target = mTarget || hitDrawing(g, state.drawings, mx, my);
+    canvas.style.cursor = target
+      ? ((target.kind === 'anchor' || target.kind === 'measure-anchor') ? 'grab' : 'move')
+      : 'crosshair';
 
     let best = 0, bestD = Infinity;
     for (let i = 0; i < g.pts.length; i++) {
@@ -2571,27 +2990,106 @@ function bindEvents() {
     renderChart();
   }, { passive: false });
 
-  /* двойной клик — сброс масштаба */
-  canvas.addEventListener('dblclick', () => {
-    if (state.view) {
+  /* двойной клик — сброс масштаба (по оси — только этой оси) */
+  canvas.addEventListener('dblclick', (e) => {
+    const g = state.chartGeom;
+    if (!g) return;
+    const rect = canvas.getBoundingClientRect();
+    const ax = axisHit(g, e.clientX - rect.left, e.clientY - rect.top);
+    if (ax === 'price') {
+      state.priceZoom = 1;
+      renderChart();
+      return;
+    }
+    if (ax === 'time') {
+      if (state.view) {
+        state.view = null;
+        hover.idx = null;
+        renderChart();
+      }
+      return;
+    }
+    if (state.view || (state.priceZoom || 1) !== 1) {
       state.view = null;
+      state.priceZoom = 1;
       hover.idx = null;
       renderChart();
     }
   });
 
-  /* начало сдвига или перетаскивания линии/уровня */
+  /* начало сдвига или перетаскивания линии/уровня/линейки */
   canvas.addEventListener('mousedown', (e) => {
-    if (e.button !== 0 || state.drawTool || !state.chartGeom || !state.lastChart) return;
+    if (e.button !== 0 || !state.chartGeom || !state.lastChart) return;
     const rect = canvas.getBoundingClientRect();
     const mx = e.clientX - rect.left;
     const my = e.clientY - rect.top;
     const g = state.chartGeom;
+    state.suppressDrawClick = false;
+    /* Ctrl (Cmd) + перетаскивание — копия объекта, оригинал остаётся */
+    const copy = e.ctrlKey || e.metaKey;
+
+    /* оси: цена (справа) и время (снизу) */
+    const ax = axisHit(g, mx, my);
+    if (ax) {
+      e.preventDefault();
+      const full = state.lastChart.points;
+      if (ax === 'price') {
+        state.axisDrag = { kind: 'price', startY: e.clientY, startZoom: state.priceZoom || 1 };
+        canvas.style.cursor = 'ns-resize';
+      } else {
+        const base = state.view || [0, full.length];
+        state.axisDrag = {
+          kind: 'time',
+          startX: e.clientX,
+          startCount: base[1] - base[0],
+          fullLen: full.length,
+        };
+        canvas.style.cursor = 'ew-resize';
+      }
+      state.suppressDrawClick = true;
+      return;
+    }
+
+    /* линейка: якоря и рамка перетаскиваются даже в режиме рисования */
+    const mHit = hitAnyMeasure(g, state.measures, mx, my);
+    if (mHit) {
+      e.preventDefault();
+      const d = geomToData(g, mx, my);
+      let m = mHit.measure;
+      if (copy) {
+        m = { t1: m.t1, p1: m.p1, t2: m.t2, p2: m.p2 };
+        state.measures.push(m);
+        state.drawDrag = { kind: 'measure', measure: m, start: d, orig: { ...m } };
+      } else if (mHit.kind === 'measure-anchor') {
+        state.drawDrag = { kind: 'measure-anchor', measure: m, side: mHit.side };
+      } else {
+        state.drawDrag = {
+          kind: 'measure',
+          measure: m,
+          start: d,
+          orig: { t1: m.t1, p1: m.p1, t2: m.t2, p2: m.p2 },
+        };
+      }
+      state.suppressDrawClick = true;
+      canvas.style.cursor = 'grabbing';
+      return;
+    }
+
     const target = hitDrawing(g, state.drawings, mx, my);
     if (target) {
       e.preventDefault();
       const d = geomToData(g, mx, my);
-      if (target.kind === 'anchor') {
+      if (copy) {
+        if (target.kind === 'level') {
+          const lv = { p: target.level.p };
+          state.drawings.levels.push(lv);
+          state.drawDrag = { kind: 'level', level: lv };
+        } else {
+          const L = { t1: target.line.t1, p1: target.line.p1, t2: target.line.t2, p2: target.line.p2 };
+          state.drawings.lines.push(L);
+          state.drawDrag = { kind: 'line', line: L, start: d, orig: { ...L } };
+        }
+      } else if (target.kind === 'anchor') {
         state.drawDrag = { kind: 'anchor', line: target.line, side: target.side };
       } else if (target.kind === 'line') {
         state.drawDrag = {
@@ -2603,15 +3101,24 @@ function bindEvents() {
       } else {
         state.drawDrag = { kind: 'level', level: target.level };
       }
+      state.suppressDrawClick = true;
       canvas.style.cursor = 'grabbing';
       return;
     }
+
+    /* при активном инструменте рисования пустое место — это новый объект */
+    if (state.drawTool) return;
+
     const full = state.lastChart.points;
     const base = state.view || [0, full.length];
     state.panning = { startX: e.clientX, base0: base[0], count: Math.min(base[1] - base[0], full.length) };
     canvas.classList.add('panning');
   });
   window.addEventListener('mouseup', () => {
+    if (state.axisDrag) {
+      state.axisDrag = null;
+      canvas.style.cursor = 'crosshair';
+    }
     if (state.drawDrag) {
       /* новое положение сохраняем в localStorage */
       state.drawDrag = null;
@@ -2626,18 +3133,25 @@ function bindEvents() {
 
   /* клик в режиме рисования — якорь линии / уровень */
   canvas.addEventListener('click', (e) => {
+    if (state.suppressDrawClick) {
+      state.suppressDrawClick = false;
+      return;
+    }
     if (!state.drawTool || !state.chartGeom) return;
     const rect = canvas.getBoundingClientRect();
-    const d = geomToData(state.chartGeom, e.clientX - rect.left, e.clientY - rect.top);
+    const mx = e.clientX - rect.left;
+    const my = e.clientY - rect.top;
+    if (axisHit(state.chartGeom, mx, my)) return;
+    const d = geomToData(state.chartGeom, mx, my);
     if (state.drawTool === 'measure') {
       if (state.measureAnchor) {
-        state.measure = {
+        state.measures.push({
           t1: state.measureAnchor.t, p1: state.measureAnchor.p,
           t2: d.t, p2: d.p,
-        };
+        });
         state.measureAnchor = null;
+        toast('Линейка создана · Ctrl+перетаскивание — копия, ПКМ — убрать');
       } else {
-        state.measure = null; /* новое измерение с чистого листа */
         state.measureAnchor = { t: d.t, p: d.p };
       }
       renderChart();
@@ -2648,7 +3162,7 @@ function bindEvents() {
       saveDrawings();
       state.drawCursor = null;
       renderChart();
-      toast('Уровень добавлен · правый клик рядом — удалить');
+      toast('Уровень добавлен · Ctrl+перетаскивание — копия · ПКМ — удалить');
       return;
     }
     state.drawPts.push({ t: d.t, p: d.p });
@@ -2659,7 +3173,7 @@ function bindEvents() {
       });
       state.drawPts = [];
       saveDrawings();
-      toast('Линия построена · правый клик рядом — удалить');
+      toast('Линия построена · Ctrl+перетаскивание — копия · ПКМ — удалить');
     }
     renderChart();
   });
@@ -2672,6 +3186,15 @@ function bindEvents() {
     const rect = canvas.getBoundingClientRect();
     const px = e.clientX - rect.left;
     const py = e.clientY - rect.top;
+    /* ПКМ по линейке — убрать её */
+    const mHit = hitAnyMeasure(g, state.measures, px, py);
+    if (mHit) {
+      state.measures = state.measures.filter((m) => m !== mHit.measure);
+      state.measureAnchor = null;
+      state.suppressDrawClick = false;
+      renderChart();
+      return;
+    }
     let best = null, bestD = 9;
     state.drawings.levels.forEach((lv, i) => {
       const d = Math.abs(g.Yp(lv.p) - py);
@@ -2758,13 +3281,16 @@ function init() {
   renderAlertsBadge();
 
   initUserGroups();
+  initGroupMode();
 
   buildIntervalSelect();
   buildRangeBar();
   buildIndicatorBar();
   buildChips();
   initColumns();
+  initColumnWidths();
   initColumnResize();
+  updateGroupModeUi();
   renderTableHead();
   bindEvents();
   renderWatchlist();

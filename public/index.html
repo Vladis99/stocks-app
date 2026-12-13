@@ -39,20 +39,26 @@
         <input id="symbolInput" placeholder="Тикер: AAPL, MOEX:SBER, SPB:AAPL, ^GSPC…" autocomplete="off" spellcheck="false">
         <ul id="suggestList" class="suggest" hidden></ul>
       </div>
+      <button id="autoColsBtn" class="btn" title="Автоширина колонок по содержимому">Авто</button>
       <div class="cols-wrap">
         <button id="colsBtn" class="btn" title="Порядок и видимость колонок">Колонки</button>
         <div id="colsPanel" class="cols-panel" hidden></div>
       </div>
-      <div class="group-new-wrap">
-        <button id="groupNewBtn" class="btn" title="Создать свою группу">+ Группа</button>
-        <div id="groupNewPanel" class="group-new-panel" hidden>
-          <input id="groupNewName" placeholder="Название группы">
-          <button id="groupNewOk" class="btn">Создать</button>
-        </div>
+      <label class="sel-label group-mode-label">группы:
+        <select id="groupModeSelect" title="Как группировать список наблюдения">
+          <option value="auto">по классу</option>
+          <option value="manual">свои</option>
+          <option value="none">без групп</option>
+        </select>
+      </label>
+      <div class="groups-wrap">
+        <button id="groupsBtn" class="btn" title="Управление группами: добавить, переименовать, удалить, автообновление">Группы</button>
+        <div id="groupsPanel" class="groups-panel" hidden></div>
       </div>
     </div>
     <div class="table-wrap">
       <table class="watch">
+        <colgroup id="watchCols"></colgroup>
         <thead>
           <tr id="watchHead"></tr>
         </thead>
@@ -106,12 +112,6 @@
     </div>
   </section>
 </main>
-
-<footer class="foot">
-  Данные: Yahoo Finance · МосБиржа (MOEX ISS) · СПБ Биржа (spbexchange.ru) — через локальный прокси-сервер.<br>
-  Если источник недоступен, график не строится, а тикер помечается как недоступный. Информация носит
-  ознакомительный характер и не является инвестиционной рекомендацией.
-</footer>
 
 <div id="alertForm" class="alert-form" hidden>
   <div class="alert-form-title">🔔 Алерт — <span id="alertFormSymbol"></span></div>

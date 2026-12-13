@@ -51,7 +51,7 @@ test('lib-модули регистрируются в window.StocksLib', () => 
   }
   const lib = ctx.window.StocksLib;
   assert.ok(lib, 'StocksLib не создан');
-  for (const name of ['calcEMA', 'calcRSI', 'calcMACD', 'buildTimeAxis', 'segDist', 'distToLine', 'hitDrawing', 'applyDrawDrag', 'evaluateAlert']) {
+  for (const name of ['calcEMA', 'calcRSI', 'calcMACD', 'buildTimeAxis', 'segDist', 'distToLine', 'hitDrawing', 'hitMeasure', 'hitAnyMeasure', 'applyDrawDrag', 'evaluateAlert']) {
     assert.equal(typeof lib[name], 'function', `${name} отсутствует в StocksLib`);
   }
 });
