@@ -112,8 +112,8 @@ function sourceLabel(q) {
 
 /* ================= Состояние ================= */
 
-const DEFAULT_SYMBOLS = ['AAPL', 'NVDA', 'MOEX:IMOEX', 'MOEX:SBER', 'MOEX:GAZP', 'SPB:AAPL', 'BABA', '0700.HK', 'BTC-USD', 'BZ=F', 'MX1!', 'USD000UTSTOM', 'CNYRUB_TOM'];
-const POPULAR = ['AAPL', 'NVDA', 'MOEX:IMOEX', 'MOEX:SBER', 'MOEX:GAZP', 'SPB:TSLA', 'BABA', '0700.HK', '000001.SS', 'MX1!', 'USD000UTSTOM', 'CNYRUB_TOM', 'EURUSD=X', 'USDCNY=X', 'BTC-USD', 'ETH-USD', 'BZ=F', 'GC=F'];
+const DEFAULT_SYMBOLS = ['AAPL', 'NVDA', 'MOEX:IMOEX', 'MOEX:SBER', 'MOEX:GAZP', 'SPB:AAPL', 'BABA', '0700.HK', 'BTC-USD', 'BR1!', 'MX1!', 'USD000UTSTOM', 'CNYRUB_TOM'];
+const POPULAR = ['AAPL', 'NVDA', 'MOEX:IMOEX', 'MOEX:SBER', 'MOEX:GAZP', 'SPB:TSLA', 'BABA', '0700.HK', '000001.SS', 'MX1!', 'BR1!', 'USD000UTSTOM', 'CNYRUB_TOM', 'EURUSD=X', 'USDCNY=X', 'BTC-USD', 'ETH-USD', 'BZ=F', 'GC=F'];
 const LS_SYMBOLS = 'stocks-app.watchlist.v1';
 const LS_INTERVAL = 'stocks-app.interval.v1';
 const LS_INDICATORS = 'stocks-app.indicators.v1';
