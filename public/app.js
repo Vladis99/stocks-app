@@ -1409,8 +1409,12 @@ function renderDetailHeader(r) {
 /* ---------- Авторазрез: сводка индикаторов по текущему графику ---------- */
 
 /**
- * Считает тренд-сигналы по свечам: 5 голосов (EMA20, EMA50, SMA20,
- * пересечение MACD, направление гистограммы) + инфо-строки.
+ * Считает тренд-сигналы по свечам. Голоса:
+ * цена vs EMA 20/50/100/200, цена vs SMA 20, MACD vs сигнальная,
+ * направление гистограммы MACD, положение EMA50 относительно EMA200.
+ * Сигналы, для которых не хватило баров (например, EMA 200 на 10-минутках),
+ * исключаются из голосования, а не считаются «против» — иначе на короткой
+ * истории вердикт был бы ложно медвежьим.
  */
 function analyzeSeries(points, interval) {
   const closes = points.map((p) => p[1]);
@@ -1419,20 +1423,49 @@ function analyzeSeries(points, interval) {
   const i = n - 1;
   const last = closes[i];
 
+  const fv = (v) => (v == null ? '—' : numFull(v));
+  const side = (v) => (v == null ? '—' : (v ? 'выше' : 'ниже'));
+  const clsOf = (v) => (v == null ? '' : (v ? 'up' : 'down'));
+
   const rsi = calcRSI(closes, 22);
   const ema20 = calcEMA(closes, 20);
   const ema50 = calcEMA(closes, 50);
-  const sma20 = closes.slice(-20).reduce((a, b) => a + b, 0) / 20;
+  const ema100 = calcEMA(closes, 100);
+  const ema200 = calcEMA(closes, 200);
+  const sma20S = calcSMA(closes, 20);
+  const sma200S = calcSMA(closes, 200);
+  const sma20 = sma20S[i];
   const m = calcMACD(closes);
 
   const rsiV = rsi[i];
-  const above20 = ema20[i] != null && last >= ema20[i];
-  const above50 = ema50[i] != null && last >= ema50[i];
-  const aboveSma = last >= sma20;
-  const macdBull = m.macd[i] != null && m.signal[i] != null && m.macd[i] >= m.signal[i];
-  const histRising = m.hist[i] != null && m.hist[i - 1] != null && m.hist[i] > m.hist[i - 1];
+  const above = (series) => (series[i] == null ? null : last >= series[i]);
+  const above20 = above(ema20);
+  const above50 = above(ema50);
+  const above100 = above(ema100);
+  const above200 = above(ema200);
+  const aboveSma20 = above(sma20S);
+  const aboveSma200 = above(sma200S);
+  const macdBull = m.macd[i] != null && m.signal[i] != null ? m.macd[i] >= m.signal[i] : null;
+  const histRising = m.hist[i] != null && m.hist[i - 1] != null ? m.hist[i] > m.hist[i - 1] : null;
 
-  const bulls = [above20, above50, aboveSma, macdBull, histRising].filter(Boolean).length;
+  /* золотой / мёртвый крест: где EMA50 пересекла EMA200 и когда это было */
+  function crossState() {
+    if (ema50[i] == null || ema200[i] == null) return null;
+    for (let k = i; k > Math.max(0, i - 60); k--) {
+      if (ema50[k - 1] == null || ema200[k - 1] == null) break;
+      const now = ema50[k] >= ema200[k];
+      const before = ema50[k - 1] >= ema200[k - 1];
+      if (now !== before) return { bull: now, ago: i - k };
+    }
+    return { bull: ema50[i] >= ema200[i], ago: null };
+  }
+  const cross = crossState();
+
+  /* голосование: только доступные сигналы */
+  const votes = [above20, above50, above100, above200, aboveSma20,
+    macdBull, histRising, cross ? cross.bull : null].filter((v) => v != null);
+  const total = votes.length;
+  const bulls = votes.filter(Boolean).length;
 
   let min = Infinity, max = -Infinity;
   for (const p of points) {
@@ -1467,29 +1500,52 @@ function analyzeSeries(points, interval) {
     else rsiText = rsiV.toFixed(1) + ' · нейтрально';
   }
 
+  const crossText = cross == null
+    ? '—'
+    : (cross.bull ? 'золотой' : 'мёртвый')
+      + (cross.ago != null ? ` крест · ${cross.ago} бар. назад` : ` крест · ${numFull(Math.abs(ema50[i] - ema200[i]))}`);
+
+  /* средняя, для которой не хватило истории, показывается одним прочерком */
+  const maRow = (label, series, aboveV) => [
+    label,
+    series[i] == null ? '—' : `${fv(series[i])} · ${side(aboveV)}`,
+    clsOf(aboveV),
+  ];
+
   const rows = [
     ['RSI(22)', rsiText, rsiCls],
-    ['Цена vs EMA20', `${numFull(ema20[i])} · ${above20 ? 'выше' : 'ниже'}`, above20 ? 'up' : 'down'],
-    ['Цена vs EMA50', `${numFull(ema50[i])} · ${above50 ? 'выше' : 'ниже'}`, above50 ? 'up' : 'down'],
-    ['SMA20', `${numFull(sma20)} · ${aboveSma ? 'выше' : 'ниже'}`, aboveSma ? 'up' : 'down'],
-    ['MACD / сиг.', `${numFull(m.macd[i])} / ${numFull(m.signal[i])} · ${macdBull ? 'бычье' : 'медвежье'}`, macdBull ? 'up' : 'down'],
-    ['Гист. MACD', m.hist[i] == null ? '—' : (histRising ? 'растёт' : 'падает'), histRising ? 'up' : 'down'],
+    maRow('Цена vs EMA20', ema20, above20),
+    maRow('Цена vs EMA50', ema50, above50),
+    maRow('Цена vs EMA100', ema100, above100),
+    maRow('Цена vs EMA200', ema200, above200),
+    maRow('SMA20', sma20S, aboveSma20),
+    maRow('SMA200', sma200S, aboveSma200),
+    ['EMA50 / EMA200', crossText, cross == null ? '' : (cross.bull ? 'up' : 'down')],
+    ['MACD / сиг.', `${fv(m.macd[i])} / ${fv(m.signal[i])} · ${macdBull == null ? '—' : (macdBull ? 'бычье' : 'медвежье')}`, clsOf(macdBull)],
+    ['Гист. MACD', m.hist[i] == null ? '—' : (histRising ? 'растёт' : 'падает'), clsOf(histRising)],
     ['Волатильность', annVol != null ? '≈ ' + numFull(annVol) + ' % год.' : '—', ''],
     ['Диапазон периода', `${numShort(min)} … ${numShort(max)} · ${Math.round(pos)} %`, pos >= 50 ? 'up' : 'down'],
   ];
 
+  /* пороги — доля голосов, а не абсолютное число: набор сигналов зависит
+     от того, сколько истории отдал источник */
+  const ratio = total ? bulls / total : 0.5;
   let verdict, vCls;
-  if (bulls >= 4) { verdict = 'Сильный бычий тренд'; vCls = 'up'; }
-  else if (bulls === 3) { verdict = 'Бычий уклон'; vCls = 'up'; }
-  else if (bulls === 2) { verdict = 'Смешанный / боковик'; vCls = 'neutral'; }
-  else if (bulls === 1) { verdict = 'Медвежий уклон'; vCls = 'down'; }
+  if (ratio >= 0.85) { verdict = 'Сильный бычий тренд'; vCls = 'up'; }
+  else if (ratio >= 0.65) { verdict = 'Бычий уклон'; vCls = 'up'; }
+  else if (ratio > 0.35) { verdict = 'Смешанный / боковик'; vCls = 'neutral'; }
+  else if (ratio > 0.15) { verdict = 'Медвежий уклон'; vCls = 'down'; }
   else { verdict = 'Сильный медвежий тренд'; vCls = 'down'; }
 
   let note = '';
   if (rsiV != null && rsiV <= 30) note = 'перепроданность — возможен технический отскок';
   else if (rsiV != null && rsiV >= 70) note = 'перекупленность — риск отката';
+  if (ema200[i] == null) {
+    const warn = 'мало истории для EMA 200 — длинные средние не участвуют в голосовании';
+    note = note ? `${note}; ${warn}` : warn;
+  }
 
-  return { rows, bulls, verdict, vCls, note };
+  return { rows, bulls, total, verdict, vCls, note };
 }
 
 function renderCutPart(a, verdictSel, rowsSel) {
@@ -1497,7 +1553,7 @@ function renderCutPart(a, verdictSel, rowsSel) {
   v.textContent = '';
   v.appendChild(el('span', 'muted', 'Тренд:'));
   v.appendChild(el('span', 'pill ' + (a.vCls || 'neutral'), a.verdict));
-  v.appendChild(el('span', 'cut-votes', `сигналы: ${a.bulls} за рост · ${5 - a.bulls} против`));
+  v.appendChild(el('span', 'cut-votes', `сигналы: ${a.bulls} за рост · ${a.total - a.bulls} против`));
   if (a.note) v.appendChild(el('span', 'cut-note', '· ' + a.note));
 
   const box = $(rowsSel);
@@ -1514,17 +1570,24 @@ let cutSeq = 0;
 
 function showCut() {
   const r = state.lastChart;
-  if (!r || !r.points || r.points.length < 30) {
-    toast('Мало свечей для разреза — выберите старший таймфрейм');
-    return;
-  }
-  const a = analyzeSeries(r.points, r.interval);
-  if (!a) { toast('Мало свечей для разреза'); return; }
+  const tf = (RANGES.find((x) => x.key === state.range) || {}).label || state.range;
   state.cutOpen = true;
   $('#cutBtn').classList.add('active');
   $('#cutBlock').hidden = false;
-  const tf = (RANGES.find((x) => x.key === state.range) || {}).label || state.range;
   $('#cutTitle').textContent = `⚡ Разрез — ${tf}`;
+
+  /* данных не хватает: показываем это явно, а не оставляем на экране
+     цифры с предыдущего таймфрейма */
+  const a = (r && r.points) ? analyzeSeries(r.points, r.interval) : null;
+  if (!a) {
+    const n = (r && r.points) ? r.points.length : 0;
+    const v = $('#cutVerdict');
+    v.textContent = '';
+    v.appendChild(el('span', 'muted', `мало свечей (${n}) для разреза — выберите старший таймфрейм`));
+    $('#cutRows').textContent = '';
+    $('#cutDaily').hidden = true;
+    return;
+  }
   renderCutPart(a, '#cutVerdict', '#cutRows');
   if (state.range === '1y') {
     $('#cutDaily').hidden = true;
@@ -2578,7 +2641,7 @@ function buildRangeBar() {
   }
   const cut = el('button', 'range-btn cut-btn', '⚡ Разрез');
   cut.id = 'cutBtn';
-  cut.title = 'Технический авторазрез: тренд, RSI, MACD, EMA, волатильность, диапазон';
+  cut.title = 'Технический авторазрез: тренд по EMA 20/50/100/200 и SMA 20/200, золотой крест, RSI, MACD, волатильность';
   cut.addEventListener('click', () => {
     if (state.cutOpen) hideCut();
     else showCut();
