@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 >nul
-cd /d "%~dp0"
+cd /d "%~dp0.."
 set "APP_PORT=3000"
 if defined PORT set "APP_PORT=%PORT%"
 echo Stocks App — останавливаю сервер на порту %APP_PORT%...

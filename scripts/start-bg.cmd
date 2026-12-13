@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 >nul
-cd /d "%~dp0"
+cd /d "%~dp0.."
 
 set "APP_PORT=3000"
 if defined PORT set "APP_PORT=%PORT%"
@@ -16,7 +16,7 @@ if %ERRORLEVEL% EQU 0 (
 
 if not exist "logs" mkdir "logs"
 echo Stocks App — запускаю сервер в ФОНОВОМ режиме (это окно можно закрыть)...
-powershell -NoProfile -Command "Start-Process -FilePath 'node' -ArgumentList 'server.js' -WorkingDirectory '%CD%' -WindowStyle Hidden -RedirectStandardOutput 'logs\server.out.log' -RedirectStandardError 'logs\server.err.log'"
+powershell -NoProfile -Command "Start-Process -FilePath 'node' -ArgumentList 'src\server.js' -WorkingDirectory '%CD%' -WindowStyle Hidden -RedirectStandardOutput 'logs\server.out.log' -RedirectStandardError 'logs\server.err.log'"
 timeout /t 2 /nobreak >nul
 start "" http://127.0.0.1:%APP_PORT%
 echo.
