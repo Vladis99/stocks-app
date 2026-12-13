@@ -207,7 +207,7 @@ const RANGES = [
 
 const INDICATOR_DEFS = [
   { key: 'volume', label: 'Объём', title: 'Гистограмма объёма торгов' },
-  { key: 'rsi', label: 'RSI', title: 'Индекс относительной силы (период 22)' },
+  { key: 'rsi', label: 'RSI', title: 'Индекс относительной силы (классический период 14)' },
   { key: 'macd', label: 'MACD', title: 'MACD (12, 26, 9): линия, сигнальная, гистограмма' },
   { key: 'ema', label: 'EMA', title: 'EMA 20, 50, 100 и 200 поверх цены' },
   { key: 'sma', label: 'SMA', title: 'SMA 200 поверх цены (пунктир)' },
@@ -1488,7 +1488,7 @@ function analyzeSeries(points, interval) {
   const side = (v) => (v == null ? '—' : (v ? 'выше' : 'ниже'));
   const clsOf = (v) => (v == null ? '' : (v ? 'up' : 'down'));
 
-  const rsi = calcRSI(closes, 22);
+  const rsi = calcRSI(closes, 14);
   const ema20 = calcEMA(closes, 20);
   const ema50 = calcEMA(closes, 50);
   const ema100 = calcEMA(closes, 100);
@@ -1574,7 +1574,7 @@ function analyzeSeries(points, interval) {
   ];
 
   const rows = [
-    ['RSI(22)', rsiText, rsiCls],
+    ['RSI(14)', rsiText, rsiCls],
     maRow('Цена vs EMA20', ema20, above20),
     maRow('Цена vs EMA50', ema50, above50),
     maRow('Цена vs EMA100', ema100, above100),
@@ -1883,7 +1883,7 @@ function renderChart() {
   const fbSma1F = fbmaOn ? calcSMA(closesFull, FBMA.smaFast) : null;
   const fbSma2F = fbmaOn ? calcSMA(closesFull, FBMA.smaSlow) : null;
   const atrF = fbmaOn ? calcATR(full, FBMA.atr) : null;
-  const rsiF = ind.rsi ? calcRSI(closesFull, 22) : null;
+  const rsiF = ind.rsi ? calcRSI(closesFull, 14) : null;
   const macdF = ind.macd ? calcMACD(closesFull, 12, 26, 9) : null;
   const cut = (arr) => (arr ? arr.slice(i0, i1) : null);
   const ema20 = cut(ema20F);
@@ -1907,7 +1907,7 @@ function renderChart() {
   const base = baseChartHeight();
   const paneDefs = [];
   if (showVol) paneDefs.push({ id: 'vol', h: 62 });
-  if (rsi) paneDefs.push({ id: 'rsi', h: 74 });
+  if (rsi) paneDefs.push({ id: 'rsi', h: 96 });
   if (macd) paneDefs.push({ id: 'macd', h: 82 });
   const H = base + paneDefs.reduce((a, p) => a + p.h + gap, 0);
   wrap.style.height = H + 'px';
@@ -2367,7 +2367,9 @@ function renderChart() {
   /* RSI */
   if (rsi) {
     const h = paneDefs.find((p) => p.id === 'rsi').h;
-    paneFrame(ctx, W, pad, paneY, 'RSI 22');
+    let lastRsi = null;
+    for (let i = rsi.length - 1; i >= 0; i--) if (rsi[i] != null) { lastRsi = rsi[i]; break; }
+    paneFrame(ctx, W, pad, paneY, lastRsi == null ? 'RSI 14' : `RSI 14 · ${lastRsi.toFixed(1)}`);
     const top = paneY + 13;
     const bottom = paneY + h - 13;
     const Yr = (v) => top + (1 - v / 100) * (bottom - top);
@@ -2375,15 +2377,19 @@ function renderChart() {
     const y30 = Yr(30);
 
     /* фоновые зоны экстремумов */
-    ctx.fillStyle = 'rgba(239, 68, 68, 0.07)';
+    ctx.fillStyle = 'rgba(239, 68, 68, 0.09)';
     ctx.fillRect(pad.l, top, iw, y70 - top);
-    ctx.fillStyle = 'rgba(34, 197, 94, 0.07)';
+    ctx.fillStyle = 'rgba(34, 197, 94, 0.09)';
     ctx.fillRect(pad.l, y30, iw, bottom - y30);
 
-    /* уровни 70/30 — цветные, с подписями */
-    for (const [lvl, col] of [[70, 'rgba(239, 68, 68, 0.6)'], [30, 'rgba(34, 197, 94, 0.6)']]) {
+    /* уровни 50 / 70 / 30 — с подписями */
+    for (const [lvl, col, dash] of [
+      [70, 'rgba(239, 68, 68, 0.6)', [4, 4]],
+      [50, 'rgba(148, 163, 184, 0.35)', [2, 5]],
+      [30, 'rgba(34, 197, 94, 0.6)', [4, 4]],
+    ]) {
       const y = Yr(lvl);
-      ctx.setLineDash([4, 4]);
+      ctx.setLineDash(dash);
       ctx.strokeStyle = col;
       ctx.lineWidth = 1;
       ctx.beginPath();
@@ -2399,11 +2405,49 @@ function renderChart() {
     }
 
     /* яркая заливка выходов за уровни: перекупленность / перепроданность */
-    rsiExcursionFill(ctx, rsi, pts, X, Yr, 70, 'rgba(239, 68, 68, 0.35)', false);
-    rsiExcursionFill(ctx, rsi, pts, X, Yr, 30, 'rgba(34, 197, 94, 0.35)', true);
+    rsiExcursionFill(ctx, rsi, pts, X, Yr, 70, 'rgba(239, 68, 68, 0.38)', false);
+    rsiExcursionFill(ctx, rsi, pts, X, Yr, 30, 'rgba(34, 197, 94, 0.38)', true);
 
-    /* линия RSI */
-    seriesLine(ctx, rsi, pts, X, Yr, '#c084fc', 2);
+    /* градиентная заливка под линией: пики и провалы читаются объёмом, а не одной ниткой */
+    const rsiGrad = ctx.createLinearGradient(0, top, 0, bottom);
+    rsiGrad.addColorStop(0, 'rgba(192, 132, 252, 0.28)');
+    rsiGrad.addColorStop(1, 'rgba(192, 132, 252, 0.02)');
+    ctx.beginPath();
+    let startedArea = false;
+    let lastX = null;
+    for (let i = 0; i < rsi.length; i++) {
+      const v = rsi[i];
+      if (v == null) continue;
+      const x = X(pts[i][0]);
+      if (!startedArea) { ctx.moveTo(x, bottom); startedArea = true; }
+      ctx.lineTo(x, Yr(v));
+      lastX = x;
+    }
+    if (startedArea) {
+      ctx.lineTo(lastX, bottom);
+      ctx.closePath();
+      ctx.fillStyle = rsiGrad;
+      ctx.fill();
+    }
+
+    /* линия RSI — толще и с мягким свечением, чтобы локальные экстремумы были видны */
+    ctx.save();
+    ctx.shadowColor = 'rgba(192, 132, 252, 0.55)';
+    ctx.shadowBlur = 6;
+    seriesLine(ctx, rsi, pts, X, Yr, '#c084fc', 2.4);
+    ctx.restore();
+
+    /* точки на выходах за уровни: перекупленность — красные, перепроданность — зелёные */
+    for (let i = 0; i < rsi.length; i++) {
+      const v = rsi[i];
+      if (v == null) continue;
+      const zone = v >= 70 ? 'rgba(248, 113, 113, 0.95)' : (v <= 30 ? 'rgba(74, 222, 128, 0.95)' : null);
+      if (!zone) continue;
+      ctx.beginPath();
+      ctx.arc(X(pts[i][0]), Yr(v), 2.2, 0, Math.PI * 2);
+      ctx.fillStyle = zone;
+      ctx.fill();
+    }
     paneY += h + gap;
   }
 

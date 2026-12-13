@@ -68,7 +68,8 @@
     return out;
   }
 
-  function calcRSI(closes, period) {    period = period || 22;
+  function calcRSI(closes, period) {
+    period = period || 14;
     const out = new Array(closes.length).fill(null);
     if (closes.length <= period) return out;
     let gains = 0, losses = 0;

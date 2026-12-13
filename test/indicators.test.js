@@ -23,13 +23,13 @@ test('RSI: монотонный рост = 100, падение = 0', () => {
   assert.equal(calcRSI(down, 14)[29], 0);
 });
 
-test('RSI: период по умолчанию 22', () => {
+test('RSI: период по умолчанию 14 (классический)', () => {
   const closes = Array.from({ length: 40 }, (_, i) => 100 + Math.sin(i) * 3);
-  const r22 = calcRSI(closes);
-  const rExplicit = calcRSI(closes, 22);
-  assert.deepEqual(r22, rExplicit);
-  assert.equal(r22[21], null);
-  assert.ok(r22[22] != null);
+  const r14 = calcRSI(closes);
+  const rExplicit = calcRSI(closes, 14);
+  assert.deepEqual(r14, rExplicit);
+  assert.equal(r14[13], null);
+  assert.ok(r14[14] != null);
 });
 
 test('EMA: ручной расчёт (seed SMA, k=0.5)', () => {
