@@ -912,6 +912,7 @@ function cellFor(col, symbol, q, parts) {
   if (!q || q.notFound || q.unavailable) {
     if (key === 'symbol') {
       const td = el('td', 'col-symbol');
+      td.appendChild(logoChip(symbol));
       td.appendChild(el('span', 'sym', parts.display));
       if (parts.source) td.appendChild(el('span', 'tag src-' + parts.source.toLowerCase(), parts.source));
       return td;
@@ -929,6 +930,7 @@ function cellFor(col, symbol, q, parts) {
   switch (key) {
     case 'symbol': {
       const td = el('td', 'col-symbol');
+      td.appendChild(logoChip(symbol));
       td.appendChild(el('span', 'sym', parts.display));
       if (parts.source) td.appendChild(el('span', 'tag src-' + parts.source.toLowerCase(), parts.source));
       return td;
@@ -1368,12 +1370,58 @@ async function loadChart() {
   }
 }
 
+/**
+ * Кружок с логотипом тикера. Пока картинка не загрузилась (или её нет —
+ * например, у российских бумаг и фьючерсов), показываем монограмму из букв
+ * с детерминированным цветом: список остаётся ровным и читаемым.
+ */
+function logoInitials(sym) {
+  const base = String(sym).replace(/^(MOEX|SPB):/, '').replace(/[=^]/g, '');
+  const letters = base.replace(/[^0-9A-Za-zА-Яа-яЁё]/g, '');
+  return (letters.slice(0, 2) || base.slice(0, 2) || '?').toUpperCase();
+}
+
+function logoColor(sym) {
+  let h = 0;
+  for (const ch of String(sym)) h = (h * 31 + ch.charCodeAt(0)) % 360;
+  return `hsl(${h} 45% 30%)`;
+}
+
+function logoChip(symbol, extraClass) {
+  const box = el('span', 'logo' + (extraClass ? ' ' + extraClass : ''));
+  box.textContent = logoInitials(symbol);
+  box.style.background = logoColor(symbol);
+  const img = document.createElement('img');
+  img.alt = '';
+  img.decoding = 'async';
+  img.loading = 'lazy';
+  img.addEventListener('load', () => box.classList.add('has-img'));
+  img.addEventListener('error', () => img.remove());
+  img.src = '/api/logo/' + encodeURIComponent(symbol);
+  box.appendChild(img);
+  return box;
+}
+
 function renderDetailHeader(r) {
   r = r || {}; /* шапку можно обновлять и без загруженного графика */
   const q = state.quotes.get(state.selected);
   const price = q && q.price != null ? q.price : r.price;
   const currency = (q && q.currency !== undefined) ? q.currency : r.currency;
-  $('#detailSymbol').textContent = splitSymbol(state.selected).display;
+  const symEl = $('#detailSymbol');
+  symEl.textContent = splitSymbol(state.selected).display;
+  if (state.headerLogoFor !== state.selected) {
+    state.headerLogoFor = state.selected;
+    const head = symEl.parentElement;
+    let row = head.querySelector('.detail-sym-row');
+    if (!row) {
+      row = el('div', 'detail-sym-row');
+      head.insertBefore(row, symEl);
+      row.appendChild(symEl);
+    }
+    const oldLogo = row.querySelector('.logo');
+    if (oldLogo) oldLogo.remove();
+    row.insertBefore(logoChip(state.selected, 'logo-lg'), symEl);
+  }
 
   let name;
   if (q && q.unavailable) {

@@ -1728,6 +1728,72 @@ function sendText(res, code, text) {
   res.end(text);
 }
 
+/* ================================================================
+ *  Логотипы тикеров
+ *  Берём из публичных источников без ключа (Financial Modeling Prep,
+ *  CompaniesMarketCap). Там, где логотипа нет (например, российские бумаги),
+ *  отдаём 404 — интерфейс рисует монограмму из первых букв.
+ *  Все картинки кэшируются в памяти и отдаются с нашего домена, поэтому
+ *  браузер не ходит к третьим лицам и не упирается в CORS.
+ * ================================================================ */
+
+const logoCache = new Map(); /* key -> { at, type, buf } | { at, miss } */
+const LOGO_TTL = 24 * 3600_000;
+const LOGO_MISS_TTL = 3600_000;
+
+/** Бинарный GET (для картинок) — в отличие от getJSON не парсит тело. */
+function getBinary(url, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const req = https.request(
+      new URL(url),
+      { headers: { 'User-Agent': 'Mozilla/5.0 (stocks-app)' }, timeout: timeoutMs },
+      (res) => {
+        if (res.statusCode !== 200) { res.resume(); reject(new Error(`HTTP ${res.statusCode}`)); return; }
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => resolve({ type: res.headers['content-type'], buf: Buffer.concat(chunks) }));
+      },
+    );
+    req.on('timeout', () => req.destroy(new Error('timeout')));
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+/** Логотип символа: { type, buf } или null. */
+async function logoFor(raw) {
+  const key = String(raw || '').trim().toUpperCase();
+  if (!key) return null;
+  const cached = logoCache.get(key);
+  if (cached && Date.now() - cached.at < (cached.buf ? LOGO_TTL : LOGO_MISS_TTL)) {
+    return cached.buf ? cached : null;
+  }
+
+  const base = key.replace(/^(MOEX|SPB):/, '');
+  /* у фьючерсов, индексов и валютных пар логотипов не бывает */
+  if (/[=^]/.test(base)) {
+    logoCache.set(key, { at: Date.now(), miss: true });
+    return null;
+  }
+
+  const attempts = [
+    `https://financialmodelingprep.com/image-stock/${encodeURIComponent(base)}.png`,
+    `https://companiesmarketcap.com/img/company-logos/64/${encodeURIComponent(base.replace(/-USD$/, ''))}.png`,
+  ];
+  for (const url of attempts) {
+    try {
+      const img = await getBinary(url, 3000);
+      if (img.buf.length > 200) { /* заглушки-однопиксельники отсекаем */
+        const data = { at: Date.now(), type: img.type || 'image/png', buf: img.buf };
+        logoCache.set(key, data);
+        return data;
+      }
+    } catch { /* пробуем следующий источник */ }
+  }
+  logoCache.set(key, { at: Date.now(), miss: true });
+  return null;
+}
+
 async function handleApi(u, res) {
   if (u.pathname === '/api/quotes') {
     const symbols = [...new Set(
@@ -1750,6 +1816,23 @@ async function handleApi(u, res) {
     } catch (err) {
       return sendJSON(res, err.status || 404, { error: err.message || 'Не найдено' });
     }
+  }
+
+  const logoMatch = u.pathname.match(/^\/api\/logo\/([^/]+)$/);
+  if (logoMatch) {
+    const logo = await logoFor(decodeURIComponent(logoMatch[1]));
+    if (!logo) {
+      res.writeHead(404, { 'Cache-Control': 'public, max-age=600' });
+      res.end();
+      return;
+    }
+    res.writeHead(200, {
+      'Content-Type': logo.type,
+      'Content-Length': logo.buf.length,
+      'Cache-Control': 'public, max-age=86400',
+    });
+    res.end(logo.buf);
+    return;
   }
 
   if (u.pathname === '/api/search') {
