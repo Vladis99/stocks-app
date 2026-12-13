@@ -64,9 +64,9 @@ const SPB_LIST_TTL = 15_000;
 const RANGES = ['1d', '1h', '4h', '1mo', '6mo', '1y', '1w', '5y'];
 const YF_RANGE = {
   '1d': { range: '1d', interval: '5m' },
-  '1h': { range: '1mo', interval: '1h' },
-  '4h': { range: '3mo', interval: '1h' },
-  '1w': { range: '2y', interval: '1wk' },
+  '1h': { range: '3mo', interval: '1h' },
+  '4h': { range: '6mo', interval: '1h' },
+  '1w': { range: '4y', interval: '1wk' },
   '1mo': { range: '1mo', interval: '1d' },
   '6mo': { range: '6mo', interval: '1d' },
   '1y': { range: '1y', interval: '1d' },
@@ -74,9 +74,9 @@ const YF_RANGE = {
 };
 const MOEX_RANGE = {
   '1d': { interval: '10', label: '10m', days: null },
-  '1h': { interval: '60', label: '1h', days: 20 },
-  '4h': { interval: '60', label: '4h', days: 45 },
-  '1w': { interval: '7', label: '1wk', days: 760 },
+  '1h': { interval: '60', label: '1h', days: 40 },
+  '4h': { interval: '60', label: '4h', days: 90 },
+  '1w': { interval: '7', label: '1wk', days: 1460 },
   '1mo': { interval: '24', label: '1d', days: 35 },
   '6mo': { interval: '24', label: '1d', days: 195 },
   '1y': { interval: '24', label: '1d', days: 380 },
@@ -223,15 +223,25 @@ function downsample(points, max) {
   return points.filter((_, i) => i % stride === 0 || i === points.length - 1);
 }
 
-/** Агрегация свечей в 4-часовые бакеты с границами по МСК: [ts, close, volume, open, high, low]. */
+/**
+ * Агрегация часовых свечей в 4-часовые. Границы считаются от ОТКРЫТИЯ СЕССИИ,
+ * а не от полуночи: у МосБиржи первая свеча дня — 10:00–14:00, у американских
+ * бумаг — 16:30–20:30 МСК, у фьючерсов сессия почти непрерывная. Начало новой
+ * сессии определяется по разрыву больше 4 часов между соседними барами.
+ * Формат свечи: [ts, close, volume, open, high, low].
+ */
 function aggregate4h(points) {
   const B = 4 * 3600 * 1000;
-  const MSK = 3 * 3600 * 1000;
   const out = [];
   let cur = null;
   let key = null;
+  let anchor = null;
+  let prevTs = null;
   for (const p of points) {
-    const k = Math.floor((p[0] + MSK) / B);
+    /* разрыв в данные (ночь, выходные) — начинается новая сессия */
+    if (anchor == null || p[0] - prevTs > B) anchor = p[0];
+    const k = Math.floor((p[0] - anchor) / B);
+    prevTs = p[0];
     if (cur && k === key) {
       cur[1] = p[1]; /* close последней свечи бакета */
       cur[2] = (cur[2] != null ? cur[2] : 0) + (p[2] != null ? p[2] : 0);

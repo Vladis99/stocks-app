@@ -2,7 +2,7 @@
 /* Индикаторы: эталонные значения и согласованность. */
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { calcEMA, calcRSI, calcMACD } = require('../public/lib/indicators.js');
+const { calcEMA, calcSMA, calcRSI, calcMACD } = require('../public/lib/indicators.js');
 
 test('RSI: до периода — null', () => {
   const r = calcRSI([1, 2, 3, 4, 5], 4);
@@ -34,6 +34,39 @@ test('RSI: период по умолчанию 22', () => {
 
 test('EMA: ручной расчёт (seed SMA, k=0.5)', () => {
   assert.deepEqual(calcEMA([10, 11, 12, 13], 3), [null, null, 11, 12]);
+});
+
+test('EMA: восстановление после разогрева и длинные периоды', () => {
+  /* на постоянном ряду EMA любого периода равна самому значению */
+  const flat = new Array(250).fill(50);
+  for (const period of [20, 50, 100, 200]) {
+    const r = calcEMA(flat, period);
+    assert.equal(r[period - 2], null, `period ${period}: до разогрева null`);
+    assert.ok(Math.abs(r[period - 1] - 50) < 1e-9, `period ${period}: seed`);
+    assert.ok(Math.abs(r[249] - 50) < 1e-9, `period ${period}: хвост`);
+  }
+  /* EMA 200 на 199 значениях не существует — ровно этого и ждём */
+  assert.ok(calcEMA(new Array(199).fill(1), 200).every((v) => v === null));
+  assert.ok(calcEMA(new Array(200).fill(1), 200)[199] != null);
+});
+
+test('SMA: среднее последних N и null до разогрева', () => {
+  assert.deepEqual(calcSMA([1, 2, 3, 4, 5], 3), [null, null, 2, 3, 4]);
+  assert.deepEqual(calcSMA([1, 2, 3, 4, 5], 1), [1, 2, 3, 4, 5]);
+  assert.ok(calcSMA([1, 2, 3], 5).every((v) => v === null));
+});
+
+test('SMA 200: скользящее окно не «плывёт» (сверка с наивной реализацией)', () => {
+  const closes = [];
+  let v = 100, seed = 7;
+  const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  for (let i = 0; i < 400; i++) { v *= 1 + (rnd() - 0.5) * 0.03; closes.push(v); }
+  const fast = calcSMA(closes, 200);
+  for (const i of [199, 250, 399]) {
+    let sum = 0;
+    for (let j = i - 199; j <= i; j++) sum += closes[j];
+    assert.ok(Math.abs(fast[i] - sum / 200) < 1e-9, `i=${i}`);
+  }
 });
 
 test('MACD: длины, разогрев, согласованность гистограммы', () => {

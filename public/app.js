@@ -198,10 +198,10 @@ const DEFAULT_RANGE = '4h';
    10М — 10-минутки текущей сессии; 1Д — дневные свечи за год; 1Н — недельные за 2 года; 1М — месячные за 5 лет. */
 const RANGES = [
   { key: '1d', label: '10М', title: '10-минутные свечи текущей сессии' },
-  { key: '1h', label: '1Ч', title: 'Часовые свечи (~20 дней)' },
-  { key: '4h', label: '4Ч', title: '4-часовые свечи (~45 дней)' },
+  { key: '1h', label: '1Ч', title: 'Часовые свечи (~40 дней — хватает на EMA 200)' },
+  { key: '4h', label: '4Ч', title: '4-часовые свечи (~90 дней — хватает на EMA 200)' },
   { key: '1y', label: '1Д', title: 'Дневные свечи за год («дневка»)' },
-  { key: '1w', label: '1Н', title: 'Недельные свечи за 2 года' },
+  { key: '1w', label: '1Н', title: 'Недельные свечи за 4 года (хватает на EMA 200)' },
   { key: '5y', label: '1М', title: 'Месячные свечи за 5 лет' },
 ];
 
@@ -209,7 +209,8 @@ const INDICATOR_DEFS = [
   { key: 'volume', label: 'Объём', title: 'Гистограмма объёма торгов' },
   { key: 'rsi', label: 'RSI', title: 'Индекс относительной силы (период 22)' },
   { key: 'macd', label: 'MACD', title: 'MACD (12, 26, 9): линия, сигнальная, гистограмма' },
-  { key: 'ema', label: 'EMA', title: 'EMA 20 и EMA 50 поверх цены' },
+  { key: 'ema', label: 'EMA', title: 'EMA 20, 50, 100 и 200 поверх цены' },
+  { key: 'sma', label: 'SMA', title: 'SMA 200 поверх цены (пунктир)' },
 ];
 
 const CHART_STYLES = [
@@ -228,7 +229,7 @@ const state = {
   chartStyle: 'candles', // 'line' | 'candles'
   lastChart: null,        // последний ответ /api/chart
   chartGeom: null,       // геометрия отрисовки для ховера
-  indicators: { volume: true, rsi: true, macd: true, ema: true },
+  indicators: { volume: true, rsi: true, macd: true, ema: true, sma: false },
   userGroups: null,     // пользовательские группы: [{id, name, auto, seed?}]
   assign: {},           // symbol -> id группы (нет записи = «Без группы»)
   colOrder: null,       // порядок колонок таблицы
@@ -267,7 +268,7 @@ const colDrag = { key: null };
 /* ================= Чистая логика (public/lib/*) ================= */
 
 const {
-  calcEMA, calcRSI, calcMACD,
+  calcEMA, calcSMA, calcRSI, calcMACD,
   buildTimeAxis,
   segDist, distToLine, hitDrawing, hitMeasure, hitAnyMeasure, applyDrawDrag,
   evaluateAlert,
@@ -1745,10 +1746,16 @@ function renderChart() {
   /* индикаторы: полный расчёт, срез под окно */
   const ema20F = ind.ema ? calcEMA(closesFull, 20) : null;
   const ema50F = ind.ema ? calcEMA(closesFull, 50) : null;
+  const ema100F = ind.ema ? calcEMA(closesFull, 100) : null;
+  const ema200F = ind.ema ? calcEMA(closesFull, 200) : null;
+  const sma200F = ind.sma ? calcSMA(closesFull, 200) : null;
   const rsiF = ind.rsi ? calcRSI(closesFull, 22) : null;
   const macdF = ind.macd ? calcMACD(closesFull, 12, 26, 9) : null;
   const ema20 = ema20F ? ema20F.slice(i0, i1) : null;
   const ema50 = ema50F ? ema50F.slice(i0, i1) : null;
+  const ema100 = ema100F ? ema100F.slice(i0, i1) : null;
+  const ema200 = ema200F ? ema200F.slice(i0, i1) : null;
+  const sma200 = sma200F ? sma200F.slice(i0, i1) : null;
   const rsi = rsiF ? rsiF.slice(i0, i1) : null;
   const macd = macdF
     ? { macd: macdF.macd.slice(i0, i1), signal: macdF.signal.slice(i0, i1), hist: macdF.hist.slice(i0, i1) }
@@ -1790,8 +1797,18 @@ function renderChart() {
       if (p[5] < min) min = p[5];
     }
   }
-  if (ema20) for (const v of ema20) if (v != null) { if (v < min) min = v; if (v > max) max = v; }
-  if (ema50) for (const v of ema50) if (v != null) { if (v < min) min = v; if (v > max) max = v; }
+  const maLines = [];
+  if (ema20) maLines.push({ s: ema20, color: '#f59e0b', label: 'EMA 20' });
+  if (ema50) maLines.push({ s: ema50, color: '#a78bfa', label: 'EMA 50' });
+  if (ema100) maLines.push({ s: ema100, color: '#38bdf8', label: 'EMA 100' });
+  if (ema200) maLines.push({ s: ema200, color: '#fb7185', label: 'EMA 200' });
+  if (sma200) maLines.push({ s: sma200, color: '#e2e8f0', label: 'SMA 200', dash: [5, 4] });
+  /* в окне может не оказаться данных (например, EMA 200 при <200 барах) —
+     такую линию не рисуем и не подписываем, чтобы не врать легендой */
+  const drawnMa = maLines.filter((l) => l.s && l.s.some((v) => v != null));
+  for (const l of drawnMa) {
+    for (const v of l.s) if (v != null) { if (v < min) min = v; if (v > max) max = v; }
+  }
   const padY = (max - min) * 0.08 || Math.abs(max) * 0.001 || 1;
   min -= padY; max += padY;
   /* ручной вертикальный масштаб: растягиваем/сжимаем диапазон вокруг центра */
@@ -1874,18 +1891,22 @@ function renderChart() {
     ctx.stroke();
   }
 
-  /* EMA поверх цены + легенда */
-  if (ema20) {
-    seriesLine(ctx, ema20, pts, X, Yp, '#f59e0b', 1.5);
-    if (ema50) seriesLine(ctx, ema50, pts, X, Yp, '#a78bfa', 1.5);
+  /* скользящие средние поверх цены + легенда (позиции по фактической ширине текста) */
+  if (drawnMa.length) {
+    for (const l of drawnMa) {
+      ctx.save();
+      if (l.dash) ctx.setLineDash(l.dash);
+      seriesLine(ctx, l.s, pts, X, Yp, l.color, 1.5);
+      ctx.restore();
+    }
     ctx.font = '10px system-ui, sans-serif';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
-    ctx.fillStyle = '#f59e0b';
-    ctx.fillText('EMA 20', pad.l + 6, priceTop + 4);
-    if (ema50) {
-      ctx.fillStyle = '#a78bfa';
-      ctx.fillText('EMA 50', pad.l + 60, priceTop + 4);
+    let lx = pad.l + 6;
+    for (const l of drawnMa) {
+      ctx.fillStyle = l.color;
+      ctx.fillText(l.label, lx, priceTop + 4);
+      lx += ctx.measureText(l.label).width + 12;
     }
   }
 

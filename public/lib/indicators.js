@@ -1,5 +1,5 @@
 /**
- * Индикаторы: EMA, RSI (сглаживание Уайлдера), MACD.
+ * Индикаторы: EMA, SMA, RSI (сглаживание Уайлдера), MACD.
  * Чистые функции без DOM — работают в браузере (window.StocksLib)
  * и в Node (require) для тестов.
  */
@@ -25,8 +25,24 @@
     return out;
   }
 
-  function calcRSI(closes, period) {
-    period = period || 22;
+  /**
+   * Простая скользящая средняя (SMA): среднее последних `period` закрытий.
+   * Первые period-1 значений — null (как у EMA: значение появляется,
+   * когда набрался полный период).
+   */
+  function calcSMA(closes, period) {
+    const out = new Array(closes.length).fill(null);
+    if (!period || closes.length < period) return out;
+    let sum = 0;
+    for (let i = 0; i < closes.length; i++) {
+      sum += closes[i];
+      if (i >= period) sum -= closes[i - period];
+      if (i >= period - 1) out[i] = sum / period;
+    }
+    return out;
+  }
+
+  function calcRSI(closes, period) {    period = period || 22;
     const out = new Array(closes.length).fill(null);
     if (closes.length <= period) return out;
     let gains = 0, losses = 0;
@@ -66,5 +82,5 @@
     return { macd, signal, hist };
   }
 
-  return { calcEMA, calcRSI, calcMACD };
+  return { calcEMA, calcSMA, calcRSI, calcMACD };
 });
