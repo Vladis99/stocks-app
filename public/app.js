@@ -282,6 +282,7 @@ const colDrag = { key: null };
 
 const {
   calcEMA, calcSMA, calcRSI, calcMACD, calcATR,
+  findDivergences,
   buildTimeAxis,
   segDist, distToLine, hitDrawing, hitMeasure, hitAnyMeasure, applyDrawDrag,
   evaluateAlert,
@@ -1896,6 +1897,11 @@ function renderChart() {
   const fbSma1 = cut(fbSma1F);
   const fbSma2 = cut(fbSma2F);
   const rsi = cut(rsiF);
+  /* дивергенции цены и RSI: цена идёт дальше, импульс — нет.
+     Считаются по видимому окну, показываем не больше трёх последних. */
+  const divergences = (rsi && pts.length > 20)
+    ? findDivergences(pts, rsi, { pivot: 3, minDiff: 2, maxScan: 220 }).slice(-3)
+    : [];
   const macd = macdF
     ? { macd: macdF.macd.slice(i0, i1), signal: macdF.signal.slice(i0, i1), hist: macdF.hist.slice(i0, i1) }
     : null;
@@ -2128,6 +2134,27 @@ function renderChart() {
       ctx.fillText(
         `ATR ${FBMA.atr} = ${numShort(atrV)} · SL ${FBMA.slMult}× = ${numShort(sl)} · TP ${FBMA.tpMult}× = ${numShort(tp)}`,
         W - pad.r - 6, priceTop - 12);
+    }
+  }
+
+  /* вторая половина дивергенции — линия по цене между теми же барами */
+  for (const d of divergences) {
+    const col = d.kind === 'bull' ? 'rgba(74, 222, 128, 0.75)' : 'rgba(248, 113, 113, 0.75)';
+    ctx.save();
+    ctx.setLineDash([5, 3]);
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(X(pts[d.i1][0]), Yp(d.price1));
+    ctx.lineTo(X(pts[d.i2][0]), Yp(d.price2));
+    ctx.stroke();
+    ctx.restore();
+    for (const [i, v] of [[d.i1, d.price1], [d.i2, d.price2]]) {
+      ctx.beginPath();
+      ctx.arc(X(pts[i][0]), Yp(v), 2.4, 0, Math.PI * 2);
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
     }
   }
 
@@ -2373,14 +2400,6 @@ function renderChart() {
     const top = paneY + 13;
     const bottom = paneY + h - 13;
     const Yr = (v) => top + (1 - v / 100) * (bottom - top);
-    const y70 = Yr(70);
-    const y30 = Yr(30);
-
-    /* фоновые зоны экстремумов */
-    ctx.fillStyle = 'rgba(239, 68, 68, 0.09)';
-    ctx.fillRect(pad.l, top, iw, y70 - top);
-    ctx.fillStyle = 'rgba(34, 197, 94, 0.09)';
-    ctx.fillRect(pad.l, y30, iw, bottom - y30);
 
     /* уровни 50 / 70 / 30 — с подписями */
     for (const [lvl, col, dash] of [
@@ -2404,14 +2423,10 @@ function renderChart() {
       ctx.fillText(String(lvl), pad.l - 8, y);
     }
 
-    /* яркая заливка выходов за уровни: перекупленность / перепроданность */
-    rsiExcursionFill(ctx, rsi, pts, X, Yr, 70, 'rgba(239, 68, 68, 0.38)', false);
-    rsiExcursionFill(ctx, rsi, pts, X, Yr, 30, 'rgba(34, 197, 94, 0.38)', true);
-
     /* градиентная заливка под линией: пики и провалы читаются объёмом, а не одной ниткой */
     const rsiGrad = ctx.createLinearGradient(0, top, 0, bottom);
-    rsiGrad.addColorStop(0, 'rgba(192, 132, 252, 0.28)');
-    rsiGrad.addColorStop(1, 'rgba(192, 132, 252, 0.02)');
+    rsiGrad.addColorStop(0, 'rgba(192, 132, 252, 0.16)');
+    rsiGrad.addColorStop(1, 'rgba(192, 132, 252, 0.01)');
     ctx.beginPath();
     let startedArea = false;
     let lastX = null;
@@ -2430,23 +2445,33 @@ function renderChart() {
       ctx.fill();
     }
 
-    /* линия RSI — толще и с мягким свечением, чтобы локальные экстремумы были видны */
-    ctx.save();
-    ctx.shadowColor = 'rgba(192, 132, 252, 0.55)';
-    ctx.shadowBlur = 6;
-    seriesLine(ctx, rsi, pts, X, Yr, '#c084fc', 2.4);
-    ctx.restore();
+    /* линия RSI — тонкая и аккуратная */
+    seriesLine(ctx, rsi, pts, X, Yr, '#c084fc', 1.6);
 
-    /* точки на выходах за уровни: перекупленность — красные, перепроданность — зелёные */
-    for (let i = 0; i < rsi.length; i++) {
-      const v = rsi[i];
-      if (v == null) continue;
-      const zone = v >= 70 ? 'rgba(248, 113, 113, 0.95)' : (v <= 30 ? 'rgba(74, 222, 128, 0.95)' : null);
-      if (!zone) continue;
+    /* дивергенции: пунктир по RSI + подпись, на ценовой панели — вторая половина */
+    for (const d of divergences) {
+      const col = d.kind === 'bull' ? 'rgba(74, 222, 128, 0.85)' : 'rgba(248, 113, 113, 0.85)';
+      ctx.save();
+      ctx.setLineDash([5, 3]);
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 1.3;
       ctx.beginPath();
-      ctx.arc(X(pts[i][0]), Yr(v), 2.2, 0, Math.PI * 2);
-      ctx.fillStyle = zone;
-      ctx.fill();
+      ctx.moveTo(X(pts[d.i1][0]), Yr(d.rsi1));
+      ctx.lineTo(X(pts[d.i2][0]), Yr(d.rsi2));
+      ctx.stroke();
+      ctx.restore();
+      for (const [i, v] of [[d.i1, d.rsi1], [d.i2, d.rsi2]]) {
+        ctx.beginPath();
+        ctx.arc(X(pts[i][0]), Yr(v), 2.6, 0, Math.PI * 2);
+        ctx.fillStyle = col;
+        ctx.fill();
+      }
+      const label = d.kind === 'bull' ? 'див. ↑' : 'див. ↓';
+      ctx.font = '9px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.fillStyle = col;
+      ctx.fillText(label, X(pts[d.i2][0]), Yr(d.rsi2) - 5);
     }
     paneY += h + gap;
   }

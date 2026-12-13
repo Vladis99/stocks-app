@@ -71,7 +71,7 @@ test('app.js загружается после lib и видит модули', 
 
 test('index.html подключает модули ДО app.js', () => {
   const html = fs.readFileSync(path.join(root, 'public/index.html'), 'utf8');
-  const order = ['lib/indicators.js', 'lib/axis.js', 'lib/drawing.js', 'lib/alerts.js', 'app.js']
+  const order = ['lib/indicators.js', 'lib/divergence.js', 'lib/axis.js', 'lib/drawing.js', 'lib/alerts.js', 'app.js']
     .map((s) => html.indexOf(s));
   assert.ok(order.every((i) => i >= 0), 'не все скрипты подключены');
   for (let i = 1; i < order.length; i++) {
