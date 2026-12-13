@@ -1,5 +1,5 @@
 /**
- * Индикаторы: EMA, SMA, RSI (сглаживание Уайлдера), MACD.
+ * Индикаторы: EMA, SMA, ATR, RSI (сглаживание Уайлдера), MACD.
  * Чистые функции без DOM — работают в браузере (window.StocksLib)
  * и в Node (require) для тестов.
  */
@@ -38,6 +38,32 @@
       sum += closes[i];
       if (i >= period) sum -= closes[i - period];
       if (i >= period - 1) out[i] = sum / period;
+    }
+    return out;
+  }
+
+  /**
+   * ATR (Average True Range, сглаживание Уайлдера) — волатильность в единицах цены.
+   * Свечи в формате проекта: [ts, close, volume, open, high, low].
+   */
+  function calcATR(points, period) {
+    period = period || 14;
+    const out = new Array(points.length).fill(null);
+    if (points.length <= period) return out;
+    const tr = new Array(points.length).fill(null);
+    for (let i = 1; i < points.length; i++) {
+      const high = points[i][4] != null ? points[i][4] : points[i][1];
+      const low = points[i][5] != null ? points[i][5] : points[i][1];
+      const prevClose = points[i - 1][1];
+      tr[i] = Math.max(high - low, Math.abs(high - prevClose), Math.abs(low - prevClose));
+    }
+    let sum = 0;
+    for (let i = 1; i <= period; i++) sum += tr[i];
+    let prev = sum / period;
+    out[period] = prev;
+    for (let i = period + 1; i < points.length; i++) {
+      prev = (prev * (period - 1) + tr[i]) / period;
+      out[i] = prev;
     }
     return out;
   }
@@ -82,5 +108,5 @@
     return { macd, signal, hist };
   }
 
-  return { calcEMA, calcSMA, calcRSI, calcMACD };
+  return { calcEMA, calcSMA, calcRSI, calcMACD, calcATR };
 });

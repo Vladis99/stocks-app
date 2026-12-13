@@ -211,12 +211,25 @@ const INDICATOR_DEFS = [
   { key: 'macd', label: 'MACD', title: 'MACD (12, 26, 9): линия, сигнальная, гистограмма' },
   { key: 'ema', label: 'EMA', title: 'EMA 20, 50, 100 и 200 поверх цены' },
   { key: 'sma', label: 'SMA', title: 'SMA 200 поверх цены (пунктир)' },
+  { key: 'fbma', label: 'FBMA', title: 'FBMA: 2 EMA + 2 SMA с подписями значений, облако между ними и ATR-панель (стоп/тейк по ATR). Пока включён, заменяет обычный набор EMA/SMA' },
 ];
 
 const CHART_STYLES = [
   { v: 'line', label: 'Линия' },
   { v: 'candles', label: 'Свечи' },
 ];
+
+/* FBMA — набор средних + ATR-панель, как в одноимённом индикаторе TradingView.
+   Показ подписей значений и облака включены всегда; периоды — базовые. */
+const FBMA = {
+  emaFast: 20,
+  emaSlow: 50,
+  smaFast: 100,
+  smaSlow: 200,
+  atr: 14,
+  slMult: 1.0,
+  tpMult: 1.5,
+};
 
 const state = {
   symbols: null,
@@ -229,7 +242,7 @@ const state = {
   chartStyle: 'candles', // 'line' | 'candles'
   lastChart: null,        // последний ответ /api/chart
   chartGeom: null,       // геометрия отрисовки для ховера
-  indicators: { volume: true, rsi: true, macd: true, ema: true, sma: false },
+  indicators: { volume: true, rsi: true, macd: true, ema: true, sma: false, fbma: false },
   userGroups: null,     // пользовательские группы: [{id, name, auto, seed?}]
   assign: {},           // symbol -> id группы (нет записи = «Без группы»)
   colOrder: null,       // порядок колонок таблицы
@@ -268,7 +281,7 @@ const colDrag = { key: null };
 /* ================= Чистая логика (public/lib/*) ================= */
 
 const {
-  calcEMA, calcSMA, calcRSI, calcMACD,
+  calcEMA, calcSMA, calcRSI, calcMACD, calcATR,
   buildTimeAxis,
   segDist, distToLine, hitDrawing, hitMeasure, hitAnyMeasure, applyDrawDrag,
   evaluateAlert,
@@ -1806,20 +1819,35 @@ function renderChart() {
   const closes = pts.map((p) => p[1]);
   const ind = state.indicators;
 
+  /* FBMA включает собственный набор средних и заменяет обычные EMA/SMA */
+  const fbmaOn = !!ind.fbma;
+  const emaOn = !!ind.ema && !fbmaOn;
+  const smaOn = !!ind.sma && !fbmaOn;
+
   /* индикаторы: полный расчёт, срез под окно */
-  const ema20F = ind.ema ? calcEMA(closesFull, 20) : null;
-  const ema50F = ind.ema ? calcEMA(closesFull, 50) : null;
-  const ema100F = ind.ema ? calcEMA(closesFull, 100) : null;
-  const ema200F = ind.ema ? calcEMA(closesFull, 200) : null;
-  const sma200F = ind.sma ? calcSMA(closesFull, 200) : null;
+  const ema20F = emaOn ? calcEMA(closesFull, 20) : null;
+  const ema50F = emaOn ? calcEMA(closesFull, 50) : null;
+  const ema100F = emaOn ? calcEMA(closesFull, 100) : null;
+  const ema200F = emaOn ? calcEMA(closesFull, 200) : null;
+  const sma200F = smaOn ? calcSMA(closesFull, 200) : null;
+  const fbEma1F = fbmaOn ? calcEMA(closesFull, FBMA.emaFast) : null;
+  const fbEma2F = fbmaOn ? calcEMA(closesFull, FBMA.emaSlow) : null;
+  const fbSma1F = fbmaOn ? calcSMA(closesFull, FBMA.smaFast) : null;
+  const fbSma2F = fbmaOn ? calcSMA(closesFull, FBMA.smaSlow) : null;
+  const atrF = fbmaOn ? calcATR(full, FBMA.atr) : null;
   const rsiF = ind.rsi ? calcRSI(closesFull, 22) : null;
   const macdF = ind.macd ? calcMACD(closesFull, 12, 26, 9) : null;
-  const ema20 = ema20F ? ema20F.slice(i0, i1) : null;
-  const ema50 = ema50F ? ema50F.slice(i0, i1) : null;
-  const ema100 = ema100F ? ema100F.slice(i0, i1) : null;
-  const ema200 = ema200F ? ema200F.slice(i0, i1) : null;
-  const sma200 = sma200F ? sma200F.slice(i0, i1) : null;
-  const rsi = rsiF ? rsiF.slice(i0, i1) : null;
+  const cut = (arr) => (arr ? arr.slice(i0, i1) : null);
+  const ema20 = cut(ema20F);
+  const ema50 = cut(ema50F);
+  const ema100 = cut(ema100F);
+  const ema200 = cut(ema200F);
+  const sma200 = cut(sma200F);
+  const fbEma1 = cut(fbEma1F);
+  const fbEma2 = cut(fbEma2F);
+  const fbSma1 = cut(fbSma1F);
+  const fbSma2 = cut(fbSma2F);
+  const rsi = cut(rsiF);
   const macd = macdF
     ? { macd: macdF.macd.slice(i0, i1), signal: macdF.signal.slice(i0, i1), hist: macdF.hist.slice(i0, i1) }
     : null;
@@ -1866,6 +1894,10 @@ function renderChart() {
   if (ema100) maLines.push({ s: ema100, color: '#38bdf8', label: 'EMA 100' });
   if (ema200) maLines.push({ s: ema200, color: '#fb7185', label: 'EMA 200' });
   if (sma200) maLines.push({ s: sma200, color: '#e2e8f0', label: 'SMA 200', dash: [5, 4] });
+  if (fbEma1) maLines.push({ s: fbEma1, color: '#22d3ee', label: `EMA ${FBMA.emaFast}` });
+  if (fbEma2) maLines.push({ s: fbEma2, color: '#818cf8', label: `EMA ${FBMA.emaSlow}` });
+  if (fbSma1) maLines.push({ s: fbSma1, color: '#fbbf24', label: `SMA ${FBMA.smaFast}`, dash: [6, 4] });
+  if (fbSma2) maLines.push({ s: fbSma2, color: '#f472b6', label: `SMA ${FBMA.smaSlow}`, dash: [6, 4] });
   /* в окне может не оказаться данных (например, EMA 200 при <200 барах) —
      такую линию не рисуем и не подписываем, чтобы не врать легендой */
   const drawnMa = maLines.filter((l) => l.s && l.s.some((v) => v != null));
@@ -1954,6 +1986,24 @@ function renderChart() {
     ctx.stroke();
   }
 
+  /* облако между парами средних (как в FBMA: отдельно EMA и отдельно SMA) */
+  function cloudFill(a, b, fill) {
+    if (!a || !b) return;
+    const idx = [];
+    for (let k = 0; k < a.length; k++) if (a[k] != null && b[k] != null) idx.push(k);
+    if (idx.length < 2) return;
+    ctx.beginPath();
+    for (const k of idx) ctx.lineTo(X(pts[k][0]), Yp(a[k]));
+    for (let j = idx.length - 1; j >= 0; j--) ctx.lineTo(X(pts[idx[j]][0]), Yp(b[idx[j]]));
+    ctx.closePath();
+    ctx.fillStyle = fill;
+    ctx.fill();
+  }
+  if (fbmaOn) {
+    cloudFill(fbEma1, fbEma2, 'rgba(34,211,238,0.10)');
+    cloudFill(fbSma1, fbSma2, 'rgba(244,114,182,0.08)');
+  }
+
   /* скользящие средние поверх цены + легенда (позиции по фактической ширине текста) */
   if (drawnMa.length) {
     for (const l of drawnMa) {
@@ -1970,6 +2020,50 @@ function renderChart() {
       ctx.fillStyle = l.color;
       ctx.fillText(l.label, lx, priceTop + 4);
       lx += ctx.measureText(l.label).width + 12;
+    }
+  }
+
+  /* FBMA: подписи значений средних у правого края и ATR-панель */
+  if (fbmaOn) {
+    const sigs = [];
+    for (const l of drawnMa) {
+      let v = null;
+      for (let k = l.s.length - 1; k >= 0; k--) if (l.s[k] != null) { v = l.s[k]; break; }
+      if (v == null) continue;
+      sigs.push({ text: `${l.label} ${numShort(v)}`, y: Yp(v), color: l.color });
+    }
+    sigs.sort((a, b) => a.y - b.y);
+    let prevY = -Infinity;
+    for (const s of sigs) {
+      s.y = Math.max(s.y, prevY + 11);
+      prevY = s.y;
+      s.y = Math.min(Math.max(s.y, priceTop + 8), priceTop + priceH - 8);
+    }
+    ctx.font = '10px system-ui, sans-serif';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    const rx = W - pad.r - 4;
+    for (const s of sigs) {
+      const tw = ctx.measureText(s.text).width;
+      ctx.fillStyle = 'rgba(10,14,22,0.72)';
+      ctx.fillRect(rx - tw - 5, s.y - 8, tw + 10, 16);
+      ctx.fillStyle = s.color;
+      ctx.fillText(s.text, rx, s.y);
+    }
+
+    /* ATR-панель: волатильность и уровни стопа/тейка от последней цены */
+    const atrV = atrF ? atrF[i1 - 1] : null;
+    if (atrV != null && pts.length) {
+      const lastClose = pts[pts.length - 1][1];
+      const sl = lastClose - FBMA.slMult * atrV;
+      const tp = lastClose + FBMA.tpMult * atrV;
+      ctx.font = '10px system-ui, sans-serif';
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'top';
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillText(
+        `ATR ${FBMA.atr} = ${numShort(atrV)} · SL ${FBMA.slMult}× = ${numShort(sl)} · TP ${FBMA.tpMult}× = ${numShort(tp)}`,
+        W - pad.r - 6, priceTop - 12);
     }
   }
 
@@ -2735,9 +2829,13 @@ function buildIndicatorBar() {
 }
 
 function updateIndicatorBar() {
+  const fbmaOn = !!state.indicators.fbma;
   $$('.ind-btn').forEach((b) => {
-    if (b.dataset.ind) b.classList.toggle('active', !!state.indicators[b.dataset.ind]);
-    else if (b.dataset.style) b.classList.toggle('active', state.chartStyle === b.dataset.style);
+    if (b.dataset.ind) {
+      b.classList.toggle('active', !!state.indicators[b.dataset.ind]);
+      /* FBMA рисует собственный набор средних и заменяет обычные EMA/SMA */
+      b.classList.toggle('superseded', fbmaOn && (b.dataset.ind === 'ema' || b.dataset.ind === 'sma'));
+    } else if (b.dataset.style) b.classList.toggle('active', state.chartStyle === b.dataset.style);
   });
 }
 

@@ -2,7 +2,7 @@
 /* Индикаторы: эталонные значения и согласованность. */
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { calcEMA, calcSMA, calcRSI, calcMACD } = require('../public/lib/indicators.js');
+const { calcEMA, calcSMA, calcRSI, calcMACD, calcATR } = require('../public/lib/indicators.js');
 
 test('RSI: до периода — null', () => {
   const r = calcRSI([1, 2, 3, 4, 5], 4);
@@ -67,6 +67,31 @@ test('SMA 200: скользящее окно не «плывёт» (сверка
     for (let j = i - 199; j <= i; j++) sum += closes[j];
     assert.ok(Math.abs(fast[i] - sum / 200) < 1e-9, `i=${i}`);
   }
+});
+
+test('ATR: постоянный диапазон даёт постоянный ATR', () => {
+  const points = [];
+  for (let i = 0; i < 30; i++) points.push([i, 100, 0, 100, 101, 99]); /* TR = 2 */
+  const atr = calcATR(points, 14);
+  assert.equal(atr[13], null, 'до разогрева — null');
+  assert.ok(Math.abs(atr[14] - 2) < 1e-9);
+  assert.ok(Math.abs(atr[29] - 2) < 1e-9);
+});
+
+test('ATR: сглаживание Уайлдера реагирует постепенно, а не скачком', () => {
+  const points = [];
+  for (let i = 0; i < 20; i++) points.push([i, 100, 0, 100, 101, 99]); /* TR = 2 */
+  for (let i = 20; i < 25; i++) points.push([i, 100, 0, 100, 102, 98]); /* TR = 4 */
+  const atr = calcATR(points, 14);
+  assert.ok(Math.abs(atr[19] - 2) < 1e-9);
+  assert.ok(Math.abs(atr[20] - (2 * 13 + 4) / 14) < 1e-9, `получено ${atr[20]}`);
+  assert.ok(atr[24] > atr[20] && atr[24] < 4, 'ATR подтягивается к новому диапазону');
+});
+
+test('ATR: мало баров — все null (без выдуманных значений)', () => {
+  const points = [];
+  for (let i = 0; i < 10; i++) points.push([i, 100, 0, 100, 101, 99]);
+  assert.ok(calcATR(points, 14).every((v) => v === null));
 });
 
 test('MACD: длины, разогрев, согласованность гистограммы', () => {
