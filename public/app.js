@@ -2917,6 +2917,123 @@ function buildIntervalSelect() {
   sel.value = String(state.intervalSec);
 }
 
+/* ---------- Стакан ---------- */
+
+let obTimer = null;
+
+function ensureObPanel() {
+  let panel = $('#obPanel');
+  if (panel) return panel;
+  panel = el('div', 'ob-panel');
+  panel.id = 'obPanel';
+  panel.hidden = true;
+  panel.innerHTML = '<div class="ob-head"><span class="ob-title">Стакан</span>'
+    + '<button class="ob-close" title="Закрыть">×</button></div>'
+    + '<div class="ob-body"></div><div class="ob-note"></div>';
+  const wrap = $('.chart-wrap');
+  if (wrap) wrap.appendChild(panel);
+  const close = panel.querySelector('.ob-close');
+  if (close) close.addEventListener('click', (e) => { e.stopPropagation(); closeOrderBook(); });
+  return panel;
+}
+
+function toggleOrderBook() {
+  const panel = ensureObPanel();
+  if (panel.hidden) openOrderBook();
+  else closeOrderBook();
+}
+
+function openOrderBook() {
+  const panel = ensureObPanel();
+  if (!state.selected) return;
+  panel.hidden = false;
+  const btn = $('#obBtn');
+  if (btn) btn.classList.add('active');
+  loadOrderBook();
+  clearInterval(obTimer);
+  obTimer = setInterval(loadOrderBook, 4000); /* обновляем, пока панель открыта */
+}
+
+function closeOrderBook() {
+  const panel = $('#obPanel');
+  if (panel) panel.hidden = true;
+  const btn = $('#obBtn');
+  if (btn) btn.classList.remove('active');
+  clearInterval(obTimer);
+  obTimer = null;
+}
+
+async function loadOrderBook() {
+  const panel = ensureObPanel();
+  if (panel.hidden || !state.selected) return;
+  const symbol = state.selected;
+  try {
+    const r = await fetchJSON(`/api/orderbook/${encodeURIComponent(symbol)}`);
+    if (state.selected !== symbol) return; /* ответ устарел */
+    renderOrderBook(r);
+  } catch (err) {
+    if (state.selected !== symbol) return;
+    const body = panel.querySelector('.ob-body');
+    body.textContent = '';
+    body.appendChild(el('div', 'ob-empty', 'Стакан недоступен: ' + (err.message || 'нет данных')));
+    panel.querySelector('.ob-note').textContent = '';
+  }
+}
+
+function renderOrderBook(r) {
+  const panel = ensureObPanel();
+  const body = panel.querySelector('.ob-body');
+  const note = panel.querySelector('.ob-note');
+  panel.querySelector('.ob-title').textContent = `Стакан · ${splitSymbol(r.symbol).display}`;
+  body.textContent = '';
+
+  /* объём: у крипты доли монеты (0.00012) — округление до двух знаков съедало их */
+  const fmtQty = (v) => {
+    if (v == null) return '—';
+    if (v >= 1000) return numShort(v);
+    const digits = v >= 1 ? 2 : (v >= 0.01 ? 4 : 6);
+    return v.toLocaleString('ru-RU', { maximumFractionDigits: digits });
+  };
+
+  const all = [...(r.bids || []), ...(r.asks || [])];
+  const maxQty = Math.max(1, ...all.map((x) => x.qty || 0));
+
+  const row = (x, cls) => {
+    const d = el('div', 'ob-row ' + cls);
+    const bar = el('span', 'ob-bar');
+    bar.style.width = `${Math.min(100, ((x.qty || 0) / maxQty) * 100)}%`;
+    d.appendChild(bar);
+    d.appendChild(el('span', 'ob-price', numFull(x.price)));
+    d.appendChild(el('span', 'ob-qty', fmtQty(x.qty)));
+    return d;
+  };
+
+  /* аски показываем от худшего к лучшему, биды — от лучшего вниз */
+  for (const a of (r.asks || []).slice().reverse()) body.appendChild(row(a, 'ask'));
+  const bestAsk = r.asks && r.asks.length ? r.asks[0].price : null;
+  const bestBid = r.bids && r.bids.length ? r.bids[0].price : null;
+  const mid = el('div', 'ob-mid');
+  mid.textContent = (bestBid != null && bestAsk != null)
+    ? `спред ${numFull(bestAsk - bestBid)}`
+    : (bestBid != null || bestAsk != null ? 'односторонний' : 'нет заявок');
+  body.appendChild(mid);
+  for (const b of (r.bids || [])) body.appendChild(row(b, 'bid'));
+
+  if (r.trades && r.trades.length) {
+    const tape = el('div', 'ob-tape');
+    tape.appendChild(el('div', 'ob-tape-head', 'последние сделки'));
+    for (const t of r.trades.slice(0, 12)) {
+      const line = el('div', 'ob-trade ' + (t.side === 'buy' ? 'buy' : 'sell'));
+      line.appendChild(el('span', 'ob-t-time', t.time || ''));
+      line.appendChild(el('span', 'ob-t-price', numFull(t.price)));
+      line.appendChild(el('span', 'ob-t-qty', fmtQty(t.qty)));
+      tape.appendChild(line);
+    }
+    body.appendChild(tape);
+  }
+  note.textContent = r.note || '';
+}
+
 function buildRangeBar() {
   const bar = $('#rangeBar');
   bar.textContent = '';
@@ -2942,11 +3059,21 @@ function buildRangeBar() {
     else showCut();
   });
   bar.appendChild(cut);
+
+  const ob = el('button', 'range-btn', 'Стакан');
+  ob.id = 'obBtn';
+  ob.title = 'Стакан: для крипты — реальная глубина Binance, для МосБиржи — бид/аск и лента сделок (полный стакан ISS отдаёт по подписке)';
+  ob.addEventListener('click', () => toggleOrderBook());
+  bar.appendChild(ob);
+
   updateRangeBar();
 }
 
 function updateRangeBar() {
-  $$('.range-btn').forEach((b) => b.classList.toggle('active', b.dataset.range === state.range));
+  $$('.range-btn').forEach((b) => {
+    if (b.id === 'cutBtn' || b.id === 'obBtn') return;
+    b.classList.toggle('active', b.dataset.range === state.range);
+  });
 }
 
 function buildIndicatorBar() {

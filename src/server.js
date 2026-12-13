@@ -1794,6 +1794,87 @@ async function logoFor(raw) {
   return null;
 }
 
+/* ================================================================
+ *  Стакан (order book): реальная глубина там, где она бесплатна
+ *  • Binance — полный спот-стакан без ключа и подписки;
+ *  • МосБиржа — ISS отдаёт сам стакан только подписчикам, поэтому
+ *    показываем бесплатную часть: лучший бид/аск и ленту сделок.
+ * ================================================================ */
+
+const OB_TTL = 3000;
+const obCache = new Map(); /* symbol -> { at, data } */
+
+async function binanceDepth(pair) {
+  const url = new URL(`https://api.binance.com/api/v3/depth?symbol=${encodeURIComponent(pair)}&limit=20`);
+  const j = await getJSON(url, { timeoutMs: 5000 });
+  const norm = (rows) => (rows || []).map(([p, q]) => ({ price: Number(p), qty: Number(q) }));
+  return { bids: norm(j.bids), asks: norm(j.asks) };
+}
+
+async function moexTape(ticker) {
+  const item = await moexFind(ticker);
+  if (!item) throw notFoundErr('Тикер не найден на МосБирже');
+  const { md, board } = item;
+  const eng = board.engine || 'stock';
+  const market = board.market || board.kind;
+  const bid = numOrNull(md.BID);
+  const ask = numOrNull(md.OFFER);
+  let trades = [];
+  try {
+    const url = issUrl(`/iss/engines/${eng}/markets/${market}/boards/${board.board}`
+      + `/securities/${encodeURIComponent(ticker)}/trades.json?iss.meta=off&iss.only=trades`);
+    const json = await getJSON(url, ISS_OPTS);
+    trades = zipIss(json.trades).slice(-20).reverse().map((t) => ({
+      time: t.TRADETIME,
+      price: numOrNull(t.PRICE),
+      qty: numOrNull(t.QUANTITY),
+      side: t.BUYSELL === 'B' ? 'buy' : 'sell',
+    }));
+  } catch { /* лента недоступна — покажем хотя бы бид/аск */ }
+  return { bid, ask, trades, board: board.board };
+}
+
+/** Стакан по символу: Binance для крипты, ISS-лента для МосБиржи. */
+async function orderBookFor(raw) {
+  const sym = String(raw || '').trim().toUpperCase();
+  const cached = obCache.get(sym);
+  if (cached && Date.now() - cached.at < OB_TTL) return cached.data;
+
+  /* крипто-пара: BTC-USD / BTCUSDT / BINANCE:ETHUSDT -> BTCUSDT */
+  const pairSrc = sym.replace(/^BINANCE:/, '').replace(/-/g, '');
+  const cm = /^([A-Z0-9]{2,10})(USDT|USDC|BUSD|USD)$/.exec(pairSrc);
+  if (cm) {
+    const pair = cm[1] + (cm[2] === 'USD' ? 'USDT' : cm[2]);
+    try {
+      const depth = await binanceDepth(pair);
+      if (depth.bids.length || depth.asks.length) {
+        const data = {
+          symbol: sym, source: 'BINANCE', pair,
+          bids: depth.bids, asks: depth.asks,
+          note: 'Реальный стакан Binance (спот), глубина 20 уровней',
+          time: Date.now(),
+        };
+        obCache.set(sym, { at: Date.now(), data });
+        return data;
+      }
+    } catch { /* пара не на Binance — пробуем МосБиржу */ }
+  }
+
+  const parsed = parseSymbol(sym);
+  const ticker = parsed.ticker;
+  const tape = await moexTape(ticker);
+  const data = {
+    symbol: sym, source: 'MOEX', board: tape.board,
+    bids: tape.bid != null ? [{ price: tape.bid, qty: null }] : [],
+    asks: tape.ask != null ? [{ price: tape.ask, qty: null }] : [],
+    trades: tape.trades,
+    note: 'Полный стакан МосБиржи ISS отдаёт по подписке — здесь бесплатная часть: лучший бид/аск и лента сделок',
+    time: Date.now(),
+  };
+  obCache.set(sym, { at: Date.now(), data });
+  return data;
+}
+
 async function handleApi(u, res) {
   if (u.pathname === '/api/quotes') {
     const symbols = [...new Set(
@@ -1833,6 +1914,16 @@ async function handleApi(u, res) {
     });
     res.end(logo.buf);
     return;
+  }
+
+  const obMatch = u.pathname.match(/^\/api\/orderbook\/([^/]+)$/);
+  if (obMatch) {
+    try {
+      const data = await orderBookFor(decodeURIComponent(obMatch[1]));
+      return sendJSON(res, 200, data);
+    } catch (err) {
+      return sendJSON(res, err.status || 404, { error: err.message || 'Стакан недоступен' });
+    }
   }
 
   if (u.pathname === '/api/search') {
