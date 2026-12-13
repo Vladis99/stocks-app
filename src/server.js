@@ -128,6 +128,7 @@ const SYMBOL_ALIASES = new Map(Object.entries({
   'MOEX:IRUS2': { to: 'MOEX:MCFTR', label: 'Индекс МосБиржи полной доходности (MCFTR)' },
   'HSI1!': { to: '^HSI', label: 'Hang Seng — спот-индекс вместо фьючерса' },
   BRENT: { to: 'BZ=F', label: 'Brent Crude Oil' },
+  BRENTUSDT: { to: 'BZ=F', label: 'Brent Crude Oil — нефть в USD (фьючерс BZ=F, а не токен Poloniex)' },
   UKOIL: { to: 'BZ=F', label: 'Brent Crude Oil' },
   WTI: { to: 'CL=F', label: 'WTI Crude Oil' },
   USOIL: { to: 'CL=F', label: 'WTI Crude Oil' },
@@ -170,6 +171,10 @@ function resolveSymbolAlias(raw) {
   /* ES1!, CL1!, GC1! … — непрерывные фьючерсы TradingView */
   const fut = /^([A-Z0-9]{1,8})1!$/.exec(s);
   if (fut) return { from: s, to: fut[1] + '=F', label: fut[1] + ' — непрерывный фьючерс' };
+
+  /* BTCUSDT, ETHUSDT, SOLUSDT … — спот-пары в нотации криптобирж */
+  const pair = /^([A-Z0-9]{2,10})USDT$/.exec(s);
+  if (pair) return { from: s, to: pair[1] + '-USD', label: pair[1] + ' / USD — пара в нотации криптобиржи' };
   return null;
 }
 
@@ -1183,6 +1188,10 @@ async function getQuote(raw) {
   const alias = resolveSymbolAlias(input);
   const q = await getQuoteCore(alias ? alias.to : input);
   if (alias && q) {
+    /* symbol — ИСХОДНЫЙ тикер: интерфейс ищет строку списка именно по нему,
+       затем заменяет её на resolved и показывает подсказку. Если оставить
+       канонический, строка с псевдонимом останется без данных. */
+    q.symbol = input;
     q.resolved = alias.to;
     q.alias = alias.from;
     q.aliasLabel = alias.label;

@@ -136,12 +136,15 @@ On Windows you can double-click `scripts\start.cmd` (foreground) or `scripts\sta
 | `HSI1!` | Yahoo | псевдоним TradingView → `^HSI` (Hang Seng, спот-индекс) |
 | `USDRUBF`, `EURRUBF` | Yahoo | непрерывные валютные фьючерсы → `USDRUB=X`, `EURRUB=X` |
 | `BRENT`, `WTI`, `GOLD`, `NATGAS` | Yahoo | народные названия сырья → `BZ=F`, `CL=F`, `GC=F`, `NG=F` |
+| `BRENTUSDT` | Yahoo | пара в нотации криптобирж → `BZ=F`: **реальная нефть в USD**, а не токен BRENT с Poloniex (тот стоит ~$0.00005) |
+| `BTCUSDT`, `ETHUSDT`, `SOLUSDT` | Yahoo | спот-пары в нотации криптобирж → `BTC-USD`, `ETH-USD`, `SOL-USD` |
 | `SPX`, `US500`, `NDX`, `US100`, `DAX`, `NIKKEI` | Yahoo | названия индексов → `^GSPC`, `^NDX`, `^GDAXI`, `^N225` |
 
 Псевдонимы подставляются при добавлении и в поиске: сервер вернёт
 `resolved`/`alias`, список сам заменит тикер на поддерживаемый и покажет
 подсказку. Для непрерывных фьючерсов `ES1!`, `CL1!` и т.п. работает
-общее правило `XXX1! → XXX=F`.
+общее правило `XXX1! → XXX=F`, для спот-пар криптобирж —
+`XXXUSDT → XXX-USD`.
 
 Если сделок на СПБ ещё не было (утро/выходной), цена берётся с МосБиржи (для рос. бумаг) или Yahoo (для иностранных) — та же бумага, источник подписан в карточке.
 
