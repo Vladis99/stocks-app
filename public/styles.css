@@ -867,6 +867,27 @@ button.rm:hover { color: var(--red); background: rgba(239, 68, 68, 0.12); }
   align-items: center;
   justify-content: center;
 }
+/* «свой цвет»: радужное кольцо, внутри — системный пикер */
+.logo-swatch-custom {
+  padding: 0;
+  overflow: hidden;
+  background: conic-gradient(#ef4444, #eab308, #22c55e, #06b6d4, #6366f1, #d946ef, #ef4444);
+  position: relative;
+}
+.logo-swatch-custom input {
+  position: absolute;
+  inset: 2px;
+  width: calc(100% - 4px);
+  height: calc(100% - 4px);
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: #0f172a;
+  cursor: pointer;
+  opacity: 1;
+}
+.logo-swatch-custom input::-webkit-color-swatch-wrapper { padding: 0; }
+.logo-swatch-custom input::-webkit-color-swatch { border: none; border-radius: 50%; }
 .logo-lg {
   width: 26px;
   height: 26px;

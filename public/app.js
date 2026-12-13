@@ -124,12 +124,14 @@ const LS_ALERTS = 'stocks-app.alerts.v1';
 const LS_LEFT_W = 'stocks-app.leftwidth.v1';
 const LS_LOGO_COLORS = 'stocks-app.logocolors.v1'; /* тикер -> цвет значка */
 
-/* Палитра для выбора цвета значка тикера (16 цветов + сброс) */
+/* Палитра для выбора цвета значка тикера: 24 готовых цвета + свой цвет */
 const LOGO_PALETTE = [
-  '#ef4444', '#f97316', '#f59e0b', '#eab308',
-  '#84cc16', '#22c55e', '#10b981', '#14b8a6',
-  '#06b6d4', '#3b82f6', '#6366f1', '#8b5cf6',
-  '#a855f7', '#d946ef', '#ec4899', '#64748b',
+  '#ef4444', '#dc2626', '#f97316', '#ea580c',
+  '#f59e0b', '#eab308', '#a3e635', '#84cc16',
+  '#22c55e', '#16a34a', '#10b981', '#14b8a6',
+  '#06b6d4', '#0ea5e9', '#3b82f6', '#2563eb',
+  '#6366f1', '#8b5cf6', '#a855f7', '#d946ef',
+  '#ec4899', '#f43f5e', '#94a3b8', '#475569',
 ];
 
 /* Группы списка наблюдения — пользовательские: [{id, name, auto}].
@@ -1457,6 +1459,17 @@ function openLogoPalette(symbol, anchor) {
   reset.title = 'Сбросить цвет (вернуть автоматический)';
   reset.addEventListener('click', (e) => { e.stopPropagation(); setLogoColor(symbol, null); });
   pal.appendChild(reset);
+
+  /* произвольный цвет: системный пикер, чтобы не ограничивать 24 оттенками */
+  const customWrap = el('label', 'logo-swatch logo-swatch-custom');
+  customWrap.title = 'Свой цвет…';
+  const customInput = document.createElement('input');
+  customInput.type = 'color';
+  customInput.value = /^#[0-9a-f]{6}$/i.test(current || '') ? current : '#2dd4bf';
+  customInput.addEventListener('click', (e) => e.stopPropagation());
+  customInput.addEventListener('change', () => { setLogoColor(symbol, customInput.value); });
+  customWrap.appendChild(customInput);
+  pal.appendChild(customWrap);
 
   document.body.appendChild(pal);
   const r = anchor.getBoundingClientRect();
