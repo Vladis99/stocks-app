@@ -136,7 +136,9 @@ On Windows you can double-click `scripts\start.cmd` (foreground) or `scripts\sta
 | `IRUS2` | МосБиржа | псевдоним TradingView → `MOEX:MCFTR` (индекс полной доходности) |
 | `HSI1!` | Yahoo | псевдоним TradingView → `^HSI` (Hang Seng, спот-индекс) |
 | `USDRUBF`, `EURRUBF` | Yahoo | непрерывные валютные фьючерсы → `USDRUB=X`, `EURRUB=X` |
-| `BRENT`, `WTI`, `GOLD`, `NATGAS` | Yahoo | народные названия сырья → `BZ=F`, `CL=F`, `GC=F`, `NG=F` |
+| `BRENT`, `BRENTOIL`, `НЕФТЬ`, `UKOIL` | Yahoo | Brent → `BZ=F` |
+| `WTI`, `USOIL`, `OIL`, `CRUDE` | Yahoo | WTI → `CL=F` (в TradingView `OIL` — это WTI, Brent там `UKOIL`) |
+| `GOLD`, `NATGAS` | Yahoo | народные названия сырья → `GC=F`, `NG=F` |
 | `SPX`, `US500`, `NDX`, `US100`, `DAX`, `NIKKEI` | Yahoo | названия индексов → `^GSPC`, `^NDX`, `^GDAXI`, `^N225` |
 
 Псевдонимы подставляются при добавлении и в поиске: сервер вернёт
