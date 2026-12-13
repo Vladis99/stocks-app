@@ -7,6 +7,24 @@
 
 ![Дашборд: список наблюдения с группами и график индекса МосБиржи со свечами, EMA, RSI и MACD](docs/assets/screenshot.png)
 
+## English TL;DR
+
+A dependency-free market dashboard for three sources — **Moscow Exchange (MOEX ISS), SPB Exchange and Yahoo Finance** — in one watchlist.
+
+- **Watchlist** with automatic grouping (indices, RU/US/Asia equities, FX, commodities, crypto), sortable columns and per-group auto-refresh with pause.
+- **Canvas charts** without any charting library: candlesticks or line, intraday to yearly ranges, EMA/RSI/MACD/volume panels, time axis that compresses market gaps.
+- **Drawing tools**: trend lines and horizontal levels, dragged by endpoints or body, persisted per ticker.
+- **Smart symbol input**: type `SBER` or `AAPL` — the server picks the exchange (Yahoo → MOEX → SPB), with explicit `MOEX:` / `SPB:` prefixes, Russian-language search and aliases such as `BRENT` → `BZ=F`.
+
+Everything is plain Node.js ≥ 18 and vanilla JS: **no npm dependencies, no build step, no API keys**.
+
+```bash
+node src/server.js      # or: npm start
+# → http://127.0.0.1:3000
+```
+
+On Windows you can double-click `scripts\start.cmd` (foreground) or `scripts\start-bg.cmd` (background, logs in `logs/`); `scripts\stop.cmd` stops the server.
+
 ## Возможности
 
 - **Три источника данных** в одном списке наблюдения:
