@@ -1412,15 +1412,17 @@ function renderDetailHeader(r) {
   symEl.textContent = splitSymbol(state.selected).display;
   if (state.headerLogoFor !== state.selected) {
     state.headerLogoFor = state.selected;
-    const head = symEl.parentElement;
-    let row = head.querySelector('.detail-sym-row');
+    /* контейнер ищем от стабильного родителя .detail-title: если искать
+       от symEl.parentElement, после первого же обёртывания это окажется
+       сама строка с логотипом — и логотипы начнут гнездиться друг в друге */
+    const title = document.querySelector('.detail-title') || symEl.parentElement;
+    let row = title.querySelector('.detail-sym-row');
     if (!row) {
       row = el('div', 'detail-sym-row');
-      head.insertBefore(row, symEl);
+      title.insertBefore(row, symEl);
       row.appendChild(symEl);
     }
-    const oldLogo = row.querySelector('.logo');
-    if (oldLogo) oldLogo.remove();
+    row.querySelectorAll('.logo').forEach((n) => n.remove());
     row.insertBefore(logoChip(state.selected, 'logo-lg'), symEl);
   }
 
