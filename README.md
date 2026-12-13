@@ -1,6 +1,11 @@
 # 📈 Stocks App
 
+[![CI](https://github.com/Vladis99/stocks-app/actions/workflows/ci.yml/badge.svg)](https://github.com/Vladis99/stocks-app/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 Мини-дашборд для просмотра и отслеживания котировок акций и индексов — **трёх площадок: МосБиржи, СПБ Биржи и Yahoo Finance**. Без единой зависимости: только Node.js и vanilla JS.
+
+![Дашборд: список наблюдения с группами и график индекса МосБиржи со свечами, EMA, RSI и MACD](assets/screenshot.png)
 
 ## Возможности
 
