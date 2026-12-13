@@ -198,24 +198,38 @@ const DEFAULT_RANGE = '4h';
    10М — 10-минутки текущей сессии; 1Д — дневные свечи за год; 1Н — недельные за 2 года; 1М — месячные за 5 лет. */
 const RANGES = [
   { key: '1d', label: '10М', title: '10-минутные свечи текущей сессии' },
-  { key: '1h', label: '1Ч', title: 'Часовые свечи (~20 дней)' },
-  { key: '4h', label: '4Ч', title: '4-часовые свечи (~45 дней)' },
+  { key: '1h', label: '1Ч', title: 'Часовые свечи (~40 дней — хватает на EMA 200)' },
+  { key: '4h', label: '4Ч', title: '4-часовые свечи (~90 дней — хватает на EMA 200)' },
   { key: '1y', label: '1Д', title: 'Дневные свечи за год («дневка»)' },
-  { key: '1w', label: '1Н', title: 'Недельные свечи за 2 года' },
+  { key: '1w', label: '1Н', title: 'Недельные свечи за 4 года (хватает на EMA 200)' },
   { key: '5y', label: '1М', title: 'Месячные свечи за 5 лет' },
 ];
 
 const INDICATOR_DEFS = [
   { key: 'volume', label: 'Объём', title: 'Гистограмма объёма торгов' },
-  { key: 'rsi', label: 'RSI', title: 'Индекс относительной силы (период 22)' },
+  { key: 'rsi', label: 'RSI', title: 'Индекс относительной силы (классический период 14)' },
   { key: 'macd', label: 'MACD', title: 'MACD (12, 26, 9): линия, сигнальная, гистограмма' },
-  { key: 'ema', label: 'EMA', title: 'EMA 20 и EMA 50 поверх цены' },
+  { key: 'ema', label: 'EMA', title: 'EMA 20, 50, 100 и 200 поверх цены' },
+  { key: 'sma', label: 'SMA', title: 'SMA 200 поверх цены (пунктир)' },
+  { key: 'fbma', label: 'FBMA', title: 'FBMA: 2 EMA + 2 SMA с подписями значений, облако между ними и ATR-панель (стоп/тейк по ATR). Пока включён, заменяет обычный набор EMA/SMA' },
 ];
 
 const CHART_STYLES = [
   { v: 'line', label: 'Линия' },
   { v: 'candles', label: 'Свечи' },
 ];
+
+/* FBMA — набор средних + ATR-панель, как в одноимённом индикаторе TradingView.
+   Показ подписей значений и облака включены всегда; периоды — базовые. */
+const FBMA = {
+  emaFast: 20,
+  emaSlow: 50,
+  smaFast: 100,
+  smaSlow: 200,
+  atr: 14,
+  slMult: 1.0,
+  tpMult: 1.5,
+};
 
 const state = {
   symbols: null,
@@ -228,7 +242,7 @@ const state = {
   chartStyle: 'candles', // 'line' | 'candles'
   lastChart: null,        // последний ответ /api/chart
   chartGeom: null,       // геометрия отрисовки для ховера
-  indicators: { volume: true, rsi: true, macd: true, ema: true },
+  indicators: { volume: true, rsi: true, macd: true, ema: true, sma: false, fbma: false },
   userGroups: null,     // пользовательские группы: [{id, name, auto, seed?}]
   assign: {},           // symbol -> id группы (нет записи = «Без группы»)
   colOrder: null,       // порядок колонок таблицы
@@ -267,7 +281,8 @@ const colDrag = { key: null };
 /* ================= Чистая логика (public/lib/*) ================= */
 
 const {
-  calcEMA, calcRSI, calcMACD,
+  calcEMA, calcSMA, calcRSI, calcMACD, calcATR,
+  findDivergences,
   buildTimeAxis,
   segDist, distToLine, hitDrawing, hitMeasure, hitAnyMeasure, applyDrawDrag,
   evaluateAlert,
@@ -898,6 +913,7 @@ function cellFor(col, symbol, q, parts) {
   if (!q || q.notFound || q.unavailable) {
     if (key === 'symbol') {
       const td = el('td', 'col-symbol');
+      td.appendChild(logoChip(symbol));
       td.appendChild(el('span', 'sym', parts.display));
       if (parts.source) td.appendChild(el('span', 'tag src-' + parts.source.toLowerCase(), parts.source));
       return td;
@@ -915,6 +931,7 @@ function cellFor(col, symbol, q, parts) {
   switch (key) {
     case 'symbol': {
       const td = el('td', 'col-symbol');
+      td.appendChild(logoChip(symbol));
       td.appendChild(el('span', 'sym', parts.display));
       if (parts.source) td.appendChild(el('span', 'tag src-' + parts.source.toLowerCase(), parts.source));
       return td;
@@ -1354,12 +1371,58 @@ async function loadChart() {
   }
 }
 
+/**
+ * Кружок с логотипом тикера. Пока картинка не загрузилась (или её нет —
+ * например, у российских бумаг и фьючерсов), показываем монограмму из букв
+ * с детерминированным цветом: список остаётся ровным и читаемым.
+ */
+function logoInitials(sym) {
+  const base = String(sym).replace(/^(MOEX|SPB):/, '').replace(/[=^]/g, '');
+  const letters = base.replace(/[^0-9A-Za-zА-Яа-яЁё]/g, '');
+  return (letters.slice(0, 2) || base.slice(0, 2) || '?').toUpperCase();
+}
+
+function logoColor(sym) {
+  let h = 0;
+  for (const ch of String(sym)) h = (h * 31 + ch.charCodeAt(0)) % 360;
+  return `hsl(${h} 45% 30%)`;
+}
+
+function logoChip(symbol, extraClass) {
+  const box = el('span', 'logo' + (extraClass ? ' ' + extraClass : ''));
+  box.textContent = logoInitials(symbol);
+  box.style.background = logoColor(symbol);
+  const img = document.createElement('img');
+  img.alt = '';
+  img.decoding = 'async';
+  img.loading = 'lazy';
+  img.addEventListener('load', () => box.classList.add('has-img'));
+  img.addEventListener('error', () => img.remove());
+  img.src = '/api/logo/' + encodeURIComponent(symbol);
+  box.appendChild(img);
+  return box;
+}
+
 function renderDetailHeader(r) {
   r = r || {}; /* шапку можно обновлять и без загруженного графика */
   const q = state.quotes.get(state.selected);
   const price = q && q.price != null ? q.price : r.price;
   const currency = (q && q.currency !== undefined) ? q.currency : r.currency;
-  $('#detailSymbol').textContent = splitSymbol(state.selected).display;
+  const symEl = $('#detailSymbol');
+  symEl.textContent = splitSymbol(state.selected).display;
+  if (state.headerLogoFor !== state.selected) {
+    state.headerLogoFor = state.selected;
+    const head = symEl.parentElement;
+    let row = head.querySelector('.detail-sym-row');
+    if (!row) {
+      row = el('div', 'detail-sym-row');
+      head.insertBefore(row, symEl);
+      row.appendChild(symEl);
+    }
+    const oldLogo = row.querySelector('.logo');
+    if (oldLogo) oldLogo.remove();
+    row.insertBefore(logoChip(state.selected, 'logo-lg'), symEl);
+  }
 
   let name;
   if (q && q.unavailable) {
@@ -1408,8 +1471,12 @@ function renderDetailHeader(r) {
 /* ---------- Авторазрез: сводка индикаторов по текущему графику ---------- */
 
 /**
- * Считает тренд-сигналы по свечам: 5 голосов (EMA20, EMA50, SMA20,
- * пересечение MACD, направление гистограммы) + инфо-строки.
+ * Считает тренд-сигналы по свечам. Голоса:
+ * цена vs EMA 20/50/100/200, цена vs SMA 20, MACD vs сигнальная,
+ * направление гистограммы MACD, положение EMA50 относительно EMA200.
+ * Сигналы, для которых не хватило баров (например, EMA 200 на 10-минутках),
+ * исключаются из голосования, а не считаются «против» — иначе на короткой
+ * истории вердикт был бы ложно медвежьим.
  */
 function analyzeSeries(points, interval) {
   const closes = points.map((p) => p[1]);
@@ -1418,20 +1485,49 @@ function analyzeSeries(points, interval) {
   const i = n - 1;
   const last = closes[i];
 
-  const rsi = calcRSI(closes, 22);
+  const fv = (v) => (v == null ? '—' : numFull(v));
+  const side = (v) => (v == null ? '—' : (v ? 'выше' : 'ниже'));
+  const clsOf = (v) => (v == null ? '' : (v ? 'up' : 'down'));
+
+  const rsi = calcRSI(closes, 14);
   const ema20 = calcEMA(closes, 20);
   const ema50 = calcEMA(closes, 50);
-  const sma20 = closes.slice(-20).reduce((a, b) => a + b, 0) / 20;
+  const ema100 = calcEMA(closes, 100);
+  const ema200 = calcEMA(closes, 200);
+  const sma20S = calcSMA(closes, 20);
+  const sma200S = calcSMA(closes, 200);
+  const sma20 = sma20S[i];
   const m = calcMACD(closes);
 
   const rsiV = rsi[i];
-  const above20 = ema20[i] != null && last >= ema20[i];
-  const above50 = ema50[i] != null && last >= ema50[i];
-  const aboveSma = last >= sma20;
-  const macdBull = m.macd[i] != null && m.signal[i] != null && m.macd[i] >= m.signal[i];
-  const histRising = m.hist[i] != null && m.hist[i - 1] != null && m.hist[i] > m.hist[i - 1];
+  const above = (series) => (series[i] == null ? null : last >= series[i]);
+  const above20 = above(ema20);
+  const above50 = above(ema50);
+  const above100 = above(ema100);
+  const above200 = above(ema200);
+  const aboveSma20 = above(sma20S);
+  const aboveSma200 = above(sma200S);
+  const macdBull = m.macd[i] != null && m.signal[i] != null ? m.macd[i] >= m.signal[i] : null;
+  const histRising = m.hist[i] != null && m.hist[i - 1] != null ? m.hist[i] > m.hist[i - 1] : null;
 
-  const bulls = [above20, above50, aboveSma, macdBull, histRising].filter(Boolean).length;
+  /* золотой / мёртвый крест: где EMA50 пересекла EMA200 и когда это было */
+  function crossState() {
+    if (ema50[i] == null || ema200[i] == null) return null;
+    for (let k = i; k > Math.max(0, i - 60); k--) {
+      if (ema50[k - 1] == null || ema200[k - 1] == null) break;
+      const now = ema50[k] >= ema200[k];
+      const before = ema50[k - 1] >= ema200[k - 1];
+      if (now !== before) return { bull: now, ago: i - k };
+    }
+    return { bull: ema50[i] >= ema200[i], ago: null };
+  }
+  const cross = crossState();
+
+  /* голосование: только доступные сигналы */
+  const votes = [above20, above50, above100, above200, aboveSma20,
+    macdBull, histRising, cross ? cross.bull : null].filter((v) => v != null);
+  const total = votes.length;
+  const bulls = votes.filter(Boolean).length;
 
   let min = Infinity, max = -Infinity;
   for (const p of points) {
@@ -1466,29 +1562,52 @@ function analyzeSeries(points, interval) {
     else rsiText = rsiV.toFixed(1) + ' · нейтрально';
   }
 
+  const crossText = cross == null
+    ? '—'
+    : (cross.bull ? 'золотой' : 'мёртвый')
+      + (cross.ago != null ? ` крест · ${cross.ago} бар. назад` : ` крест · ${numFull(Math.abs(ema50[i] - ema200[i]))}`);
+
+  /* средняя, для которой не хватило истории, показывается одним прочерком */
+  const maRow = (label, series, aboveV) => [
+    label,
+    series[i] == null ? '—' : `${fv(series[i])} · ${side(aboveV)}`,
+    clsOf(aboveV),
+  ];
+
   const rows = [
-    ['RSI(22)', rsiText, rsiCls],
-    ['Цена vs EMA20', `${numFull(ema20[i])} · ${above20 ? 'выше' : 'ниже'}`, above20 ? 'up' : 'down'],
-    ['Цена vs EMA50', `${numFull(ema50[i])} · ${above50 ? 'выше' : 'ниже'}`, above50 ? 'up' : 'down'],
-    ['SMA20', `${numFull(sma20)} · ${aboveSma ? 'выше' : 'ниже'}`, aboveSma ? 'up' : 'down'],
-    ['MACD / сиг.', `${numFull(m.macd[i])} / ${numFull(m.signal[i])} · ${macdBull ? 'бычье' : 'медвежье'}`, macdBull ? 'up' : 'down'],
-    ['Гист. MACD', m.hist[i] == null ? '—' : (histRising ? 'растёт' : 'падает'), histRising ? 'up' : 'down'],
+    ['RSI(14)', rsiText, rsiCls],
+    maRow('Цена vs EMA20', ema20, above20),
+    maRow('Цена vs EMA50', ema50, above50),
+    maRow('Цена vs EMA100', ema100, above100),
+    maRow('Цена vs EMA200', ema200, above200),
+    maRow('SMA20', sma20S, aboveSma20),
+    maRow('SMA200', sma200S, aboveSma200),
+    ['EMA50 / EMA200', crossText, cross == null ? '' : (cross.bull ? 'up' : 'down')],
+    ['MACD / сиг.', `${fv(m.macd[i])} / ${fv(m.signal[i])} · ${macdBull == null ? '—' : (macdBull ? 'бычье' : 'медвежье')}`, clsOf(macdBull)],
+    ['Гист. MACD', m.hist[i] == null ? '—' : (histRising ? 'растёт' : 'падает'), clsOf(histRising)],
     ['Волатильность', annVol != null ? '≈ ' + numFull(annVol) + ' % год.' : '—', ''],
     ['Диапазон периода', `${numShort(min)} … ${numShort(max)} · ${Math.round(pos)} %`, pos >= 50 ? 'up' : 'down'],
   ];
 
+  /* пороги — доля голосов, а не абсолютное число: набор сигналов зависит
+     от того, сколько истории отдал источник */
+  const ratio = total ? bulls / total : 0.5;
   let verdict, vCls;
-  if (bulls >= 4) { verdict = 'Сильный бычий тренд'; vCls = 'up'; }
-  else if (bulls === 3) { verdict = 'Бычий уклон'; vCls = 'up'; }
-  else if (bulls === 2) { verdict = 'Смешанный / боковик'; vCls = 'neutral'; }
-  else if (bulls === 1) { verdict = 'Медвежий уклон'; vCls = 'down'; }
+  if (ratio >= 0.85) { verdict = 'Сильный бычий тренд'; vCls = 'up'; }
+  else if (ratio >= 0.65) { verdict = 'Бычий уклон'; vCls = 'up'; }
+  else if (ratio > 0.35) { verdict = 'Смешанный / боковик'; vCls = 'neutral'; }
+  else if (ratio > 0.15) { verdict = 'Медвежий уклон'; vCls = 'down'; }
   else { verdict = 'Сильный медвежий тренд'; vCls = 'down'; }
 
   let note = '';
   if (rsiV != null && rsiV <= 30) note = 'перепроданность — возможен технический отскок';
   else if (rsiV != null && rsiV >= 70) note = 'перекупленность — риск отката';
+  if (ema200[i] == null) {
+    const warn = 'мало истории для EMA 200 — длинные средние не участвуют в голосовании';
+    note = note ? `${note}; ${warn}` : warn;
+  }
 
-  return { rows, bulls, verdict, vCls, note };
+  return { rows, bulls, total, verdict, vCls, note };
 }
 
 function renderCutPart(a, verdictSel, rowsSel) {
@@ -1496,7 +1615,7 @@ function renderCutPart(a, verdictSel, rowsSel) {
   v.textContent = '';
   v.appendChild(el('span', 'muted', 'Тренд:'));
   v.appendChild(el('span', 'pill ' + (a.vCls || 'neutral'), a.verdict));
-  v.appendChild(el('span', 'cut-votes', `сигналы: ${a.bulls} за рост · ${5 - a.bulls} против`));
+  v.appendChild(el('span', 'cut-votes', `сигналы: ${a.bulls} за рост · ${a.total - a.bulls} против`));
   if (a.note) v.appendChild(el('span', 'cut-note', '· ' + a.note));
 
   const box = $(rowsSel);
@@ -1513,17 +1632,24 @@ let cutSeq = 0;
 
 function showCut() {
   const r = state.lastChart;
-  if (!r || !r.points || r.points.length < 30) {
-    toast('Мало свечей для разреза — выберите старший таймфрейм');
-    return;
-  }
-  const a = analyzeSeries(r.points, r.interval);
-  if (!a) { toast('Мало свечей для разреза'); return; }
+  const tf = (RANGES.find((x) => x.key === state.range) || {}).label || state.range;
   state.cutOpen = true;
   $('#cutBtn').classList.add('active');
   $('#cutBlock').hidden = false;
-  const tf = (RANGES.find((x) => x.key === state.range) || {}).label || state.range;
   $('#cutTitle').textContent = `⚡ Разрез — ${tf}`;
+
+  /* данных не хватает: показываем это явно, а не оставляем на экране
+     цифры с предыдущего таймфрейма */
+  const a = (r && r.points) ? analyzeSeries(r.points, r.interval) : null;
+  if (!a) {
+    const n = (r && r.points) ? r.points.length : 0;
+    const v = $('#cutVerdict');
+    v.textContent = '';
+    v.appendChild(el('span', 'muted', `мало свечей (${n}) для разреза — выберите старший таймфрейм`));
+    $('#cutRows').textContent = '';
+    $('#cutDaily').hidden = true;
+    return;
+  }
   renderCutPart(a, '#cutVerdict', '#cutRows');
   if (state.range === '1y') {
     $('#cutDaily').hidden = true;
@@ -1742,14 +1868,40 @@ function renderChart() {
   const closes = pts.map((p) => p[1]);
   const ind = state.indicators;
 
+  /* FBMA включает собственный набор средних и заменяет обычные EMA/SMA */
+  const fbmaOn = !!ind.fbma;
+  const emaOn = !!ind.ema && !fbmaOn;
+  const smaOn = !!ind.sma && !fbmaOn;
+
   /* индикаторы: полный расчёт, срез под окно */
-  const ema20F = ind.ema ? calcEMA(closesFull, 20) : null;
-  const ema50F = ind.ema ? calcEMA(closesFull, 50) : null;
-  const rsiF = ind.rsi ? calcRSI(closesFull, 22) : null;
+  const ema20F = emaOn ? calcEMA(closesFull, 20) : null;
+  const ema50F = emaOn ? calcEMA(closesFull, 50) : null;
+  const ema100F = emaOn ? calcEMA(closesFull, 100) : null;
+  const ema200F = emaOn ? calcEMA(closesFull, 200) : null;
+  const sma200F = smaOn ? calcSMA(closesFull, 200) : null;
+  const fbEma1F = fbmaOn ? calcEMA(closesFull, FBMA.emaFast) : null;
+  const fbEma2F = fbmaOn ? calcEMA(closesFull, FBMA.emaSlow) : null;
+  const fbSma1F = fbmaOn ? calcSMA(closesFull, FBMA.smaFast) : null;
+  const fbSma2F = fbmaOn ? calcSMA(closesFull, FBMA.smaSlow) : null;
+  const atrF = fbmaOn ? calcATR(full, FBMA.atr) : null;
+  const rsiF = ind.rsi ? calcRSI(closesFull, 14) : null;
   const macdF = ind.macd ? calcMACD(closesFull, 12, 26, 9) : null;
-  const ema20 = ema20F ? ema20F.slice(i0, i1) : null;
-  const ema50 = ema50F ? ema50F.slice(i0, i1) : null;
-  const rsi = rsiF ? rsiF.slice(i0, i1) : null;
+  const cut = (arr) => (arr ? arr.slice(i0, i1) : null);
+  const ema20 = cut(ema20F);
+  const ema50 = cut(ema50F);
+  const ema100 = cut(ema100F);
+  const ema200 = cut(ema200F);
+  const sma200 = cut(sma200F);
+  const fbEma1 = cut(fbEma1F);
+  const fbEma2 = cut(fbEma2F);
+  const fbSma1 = cut(fbSma1F);
+  const fbSma2 = cut(fbSma2F);
+  const rsi = cut(rsiF);
+  /* дивергенции цены и RSI: цена идёт дальше, импульс — нет.
+     Считаются по видимому окну, показываем не больше трёх последних. */
+  const divergences = (rsi && pts.length > 20)
+    ? findDivergences(pts, rsi, { pivot: 3, minDiff: 2, maxScan: 220 }).slice(-3)
+    : [];
   const macd = macdF
     ? { macd: macdF.macd.slice(i0, i1), signal: macdF.signal.slice(i0, i1), hist: macdF.hist.slice(i0, i1) }
     : null;
@@ -1761,7 +1913,7 @@ function renderChart() {
   const base = baseChartHeight();
   const paneDefs = [];
   if (showVol) paneDefs.push({ id: 'vol', h: 62 });
-  if (rsi) paneDefs.push({ id: 'rsi', h: 74 });
+  if (rsi) paneDefs.push({ id: 'rsi', h: 96 });
   if (macd) paneDefs.push({ id: 'macd', h: 82 });
   const H = base + paneDefs.reduce((a, p) => a + p.h + gap, 0);
   wrap.style.height = H + 'px';
@@ -1790,8 +1942,22 @@ function renderChart() {
       if (p[5] < min) min = p[5];
     }
   }
-  if (ema20) for (const v of ema20) if (v != null) { if (v < min) min = v; if (v > max) max = v; }
-  if (ema50) for (const v of ema50) if (v != null) { if (v < min) min = v; if (v > max) max = v; }
+  const maLines = [];
+  if (ema20) maLines.push({ s: ema20, color: '#f59e0b', label: 'EMA 20' });
+  if (ema50) maLines.push({ s: ema50, color: '#a78bfa', label: 'EMA 50' });
+  if (ema100) maLines.push({ s: ema100, color: '#38bdf8', label: 'EMA 100' });
+  if (ema200) maLines.push({ s: ema200, color: '#fb7185', label: 'EMA 200' });
+  if (sma200) maLines.push({ s: sma200, color: '#e2e8f0', label: 'SMA 200', dash: [5, 4] });
+  if (fbEma1) maLines.push({ s: fbEma1, color: '#22d3ee', label: `EMA ${FBMA.emaFast}` });
+  if (fbEma2) maLines.push({ s: fbEma2, color: '#818cf8', label: `EMA ${FBMA.emaSlow}` });
+  if (fbSma1) maLines.push({ s: fbSma1, color: '#fbbf24', label: `SMA ${FBMA.smaFast}`, dash: [6, 4] });
+  if (fbSma2) maLines.push({ s: fbSma2, color: '#f472b6', label: `SMA ${FBMA.smaSlow}`, dash: [6, 4] });
+  /* в окне может не оказаться данных (например, EMA 200 при <200 барах) —
+     такую линию не рисуем и не подписываем, чтобы не врать легендой */
+  const drawnMa = maLines.filter((l) => l.s && l.s.some((v) => v != null));
+  for (const l of drawnMa) {
+    for (const v of l.s) if (v != null) { if (v < min) min = v; if (v > max) max = v; }
+  }
   const padY = (max - min) * 0.08 || Math.abs(max) * 0.001 || 1;
   min -= padY; max += padY;
   /* ручной вертикальный масштаб: растягиваем/сжимаем диапазон вокруг центра */
@@ -1874,18 +2040,121 @@ function renderChart() {
     ctx.stroke();
   }
 
-  /* EMA поверх цены + легенда */
-  if (ema20) {
-    seriesLine(ctx, ema20, pts, X, Yp, '#f59e0b', 1.5);
-    if (ema50) seriesLine(ctx, ema50, pts, X, Yp, '#a78bfa', 1.5);
+  /* облако между парами средних (как в FBMA): зелёное, когда быстрая средняя
+     выше медленной, и красное, когда ниже — с разрывом на пересечениях */
+  function cloudFill(a, b) {
+    if (!a || !b) return;
+    const UP = 'rgba(34,197,94,0.16)';
+    const DOWN = 'rgba(239,68,68,0.16)';
+    let seg = [];
+    const flush = () => {
+      if (seg.length >= 2) {
+        const isUp = a[seg[seg.length - 1]] >= b[seg[seg.length - 1]];
+        ctx.beginPath();
+        for (const k of seg) ctx.lineTo(X(pts[k][0]), Yp(a[k]));
+        for (let j = seg.length - 1; j >= 0; j--) ctx.lineTo(X(pts[seg[j]][0]), Yp(b[seg[j]]));
+        ctx.closePath();
+        ctx.fillStyle = isUp ? UP : DOWN;
+        ctx.fill();
+      }
+      seg = [];
+    };
+    for (let k = 0; k < a.length; k++) {
+      if (a[k] == null || b[k] == null) { flush(); continue; }
+      if (seg.length) {
+        const last = seg[seg.length - 1];
+        if ((a[k] >= b[k]) !== (a[last] >= b[last])) flush(); /* пересечение средних */
+      }
+      seg.push(k);
+    }
+    flush();
+  }
+  if (fbmaOn) {
+    cloudFill(fbEma1, fbEma2);
+    cloudFill(fbSma1, fbSma2);
+  }
+
+  /* скользящие средние поверх цены + легенда (позиции по фактической ширине текста) */
+  if (drawnMa.length) {
+    for (const l of drawnMa) {
+      ctx.save();
+      if (l.dash) ctx.setLineDash(l.dash);
+      seriesLine(ctx, l.s, pts, X, Yp, l.color, 1.5);
+      ctx.restore();
+    }
     ctx.font = '10px system-ui, sans-serif';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
-    ctx.fillStyle = '#f59e0b';
-    ctx.fillText('EMA 20', pad.l + 6, priceTop + 4);
-    if (ema50) {
-      ctx.fillStyle = '#a78bfa';
-      ctx.fillText('EMA 50', pad.l + 60, priceTop + 4);
+    let lx = pad.l + 6;
+    for (const l of drawnMa) {
+      ctx.fillStyle = l.color;
+      ctx.fillText(l.label, lx, priceTop + 4);
+      lx += ctx.measureText(l.label).width + 12;
+    }
+  }
+
+  /* FBMA: подписи значений средних у правого края и ATR-панель */
+  if (fbmaOn) {
+    const sigs = [];
+    for (const l of drawnMa) {
+      let v = null;
+      for (let k = l.s.length - 1; k >= 0; k--) if (l.s[k] != null) { v = l.s[k]; break; }
+      if (v == null) continue;
+      sigs.push({ text: `${l.label} ${numShort(v)}`, y: Yp(v), color: l.color });
+    }
+    sigs.sort((a, b) => a.y - b.y);
+    let prevY = -Infinity;
+    for (const s of sigs) {
+      s.y = Math.max(s.y, prevY + 11);
+      prevY = s.y;
+      s.y = Math.min(Math.max(s.y, priceTop + 8), priceTop + priceH - 8);
+    }
+    ctx.font = '10px system-ui, sans-serif';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    const rx = W - pad.r - 4;
+    for (const s of sigs) {
+      const tw = ctx.measureText(s.text).width;
+      ctx.fillStyle = 'rgba(10,14,22,0.72)';
+      ctx.fillRect(rx - tw - 5, s.y - 8, tw + 10, 16);
+      ctx.fillStyle = s.color;
+      ctx.fillText(s.text, rx, s.y);
+    }
+
+    /* ATR-панель: волатильность и уровни стопа/тейка от последней цены */
+    const atrV = atrF ? atrF[i1 - 1] : null;
+    if (atrV != null && pts.length) {
+      const lastClose = pts[pts.length - 1][1];
+      const sl = lastClose - FBMA.slMult * atrV;
+      const tp = lastClose + FBMA.tpMult * atrV;
+      ctx.font = '10px system-ui, sans-serif';
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'top';
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillText(
+        `ATR ${FBMA.atr} = ${numShort(atrV)} · SL ${FBMA.slMult}× = ${numShort(sl)} · TP ${FBMA.tpMult}× = ${numShort(tp)}`,
+        W - pad.r - 6, priceTop - 12);
+    }
+  }
+
+  /* вторая половина дивергенции — линия по цене между теми же барами */
+  for (const d of divergences) {
+    const col = d.kind === 'bull' ? 'rgba(74, 222, 128, 0.75)' : 'rgba(248, 113, 113, 0.75)';
+    ctx.save();
+    ctx.setLineDash([5, 3]);
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(X(pts[d.i1][0]), Yp(d.price1));
+    ctx.lineTo(X(pts[d.i2][0]), Yp(d.price2));
+    ctx.stroke();
+    ctx.restore();
+    for (const [i, v] of [[d.i1, d.price1], [d.i2, d.price2]]) {
+      ctx.beginPath();
+      ctx.arc(X(pts[i][0]), Yp(v), 2.4, 0, Math.PI * 2);
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
     }
   }
 
@@ -2125,23 +2394,21 @@ function renderChart() {
   /* RSI */
   if (rsi) {
     const h = paneDefs.find((p) => p.id === 'rsi').h;
-    paneFrame(ctx, W, pad, paneY, 'RSI 22');
+    let lastRsi = null;
+    for (let i = rsi.length - 1; i >= 0; i--) if (rsi[i] != null) { lastRsi = rsi[i]; break; }
+    paneFrame(ctx, W, pad, paneY, lastRsi == null ? 'RSI 14' : `RSI 14 · ${lastRsi.toFixed(1)}`);
     const top = paneY + 13;
     const bottom = paneY + h - 13;
     const Yr = (v) => top + (1 - v / 100) * (bottom - top);
-    const y70 = Yr(70);
-    const y30 = Yr(30);
 
-    /* фоновые зоны экстремумов */
-    ctx.fillStyle = 'rgba(239, 68, 68, 0.07)';
-    ctx.fillRect(pad.l, top, iw, y70 - top);
-    ctx.fillStyle = 'rgba(34, 197, 94, 0.07)';
-    ctx.fillRect(pad.l, y30, iw, bottom - y30);
-
-    /* уровни 70/30 — цветные, с подписями */
-    for (const [lvl, col] of [[70, 'rgba(239, 68, 68, 0.6)'], [30, 'rgba(34, 197, 94, 0.6)']]) {
+    /* уровни 50 / 70 / 30 — с подписями */
+    for (const [lvl, col, dash] of [
+      [70, 'rgba(239, 68, 68, 0.6)', [4, 4]],
+      [50, 'rgba(148, 163, 184, 0.35)', [2, 5]],
+      [30, 'rgba(34, 197, 94, 0.6)', [4, 4]],
+    ]) {
       const y = Yr(lvl);
-      ctx.setLineDash([4, 4]);
+      ctx.setLineDash(dash);
       ctx.strokeStyle = col;
       ctx.lineWidth = 1;
       ctx.beginPath();
@@ -2156,12 +2423,56 @@ function renderChart() {
       ctx.fillText(String(lvl), pad.l - 8, y);
     }
 
-    /* яркая заливка выходов за уровни: перекупленность / перепроданность */
-    rsiExcursionFill(ctx, rsi, pts, X, Yr, 70, 'rgba(239, 68, 68, 0.35)', false);
-    rsiExcursionFill(ctx, rsi, pts, X, Yr, 30, 'rgba(34, 197, 94, 0.35)', true);
+    /* градиентная заливка под линией: пики и провалы читаются объёмом, а не одной ниткой */
+    const rsiGrad = ctx.createLinearGradient(0, top, 0, bottom);
+    rsiGrad.addColorStop(0, 'rgba(192, 132, 252, 0.16)');
+    rsiGrad.addColorStop(1, 'rgba(192, 132, 252, 0.01)');
+    ctx.beginPath();
+    let startedArea = false;
+    let lastX = null;
+    for (let i = 0; i < rsi.length; i++) {
+      const v = rsi[i];
+      if (v == null) continue;
+      const x = X(pts[i][0]);
+      if (!startedArea) { ctx.moveTo(x, bottom); startedArea = true; }
+      ctx.lineTo(x, Yr(v));
+      lastX = x;
+    }
+    if (startedArea) {
+      ctx.lineTo(lastX, bottom);
+      ctx.closePath();
+      ctx.fillStyle = rsiGrad;
+      ctx.fill();
+    }
 
-    /* линия RSI */
-    seriesLine(ctx, rsi, pts, X, Yr, '#c084fc', 2);
+    /* линия RSI — тонкая и аккуратная */
+    seriesLine(ctx, rsi, pts, X, Yr, '#c084fc', 1.6);
+
+    /* дивергенции: пунктир по RSI + подпись, на ценовой панели — вторая половина */
+    for (const d of divergences) {
+      const col = d.kind === 'bull' ? 'rgba(74, 222, 128, 0.85)' : 'rgba(248, 113, 113, 0.85)';
+      ctx.save();
+      ctx.setLineDash([5, 3]);
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.moveTo(X(pts[d.i1][0]), Yr(d.rsi1));
+      ctx.lineTo(X(pts[d.i2][0]), Yr(d.rsi2));
+      ctx.stroke();
+      ctx.restore();
+      for (const [i, v] of [[d.i1, d.rsi1], [d.i2, d.rsi2]]) {
+        ctx.beginPath();
+        ctx.arc(X(pts[i][0]), Yr(v), 2.6, 0, Math.PI * 2);
+        ctx.fillStyle = col;
+        ctx.fill();
+      }
+      const label = d.kind === 'bull' ? 'див. ↑' : 'див. ↓';
+      ctx.font = '9px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.fillStyle = col;
+      ctx.fillText(label, X(pts[d.i2][0]), Yr(d.rsi2) - 5);
+    }
     paneY += h + gap;
   }
 
@@ -2557,7 +2868,7 @@ function buildRangeBar() {
   }
   const cut = el('button', 'range-btn cut-btn', '⚡ Разрез');
   cut.id = 'cutBtn';
-  cut.title = 'Технический авторазрез: тренд, RSI, MACD, EMA, волатильность, диапазон';
+  cut.title = 'Технический авторазрез: тренд по EMA 20/50/100/200 и SMA 20/200, золотой крест, RSI, MACD, волатильность';
   cut.addEventListener('click', () => {
     if (state.cutOpen) hideCut();
     else showCut();
@@ -2651,9 +2962,13 @@ function buildIndicatorBar() {
 }
 
 function updateIndicatorBar() {
+  const fbmaOn = !!state.indicators.fbma;
   $$('.ind-btn').forEach((b) => {
-    if (b.dataset.ind) b.classList.toggle('active', !!state.indicators[b.dataset.ind]);
-    else if (b.dataset.style) b.classList.toggle('active', state.chartStyle === b.dataset.style);
+    if (b.dataset.ind) {
+      b.classList.toggle('active', !!state.indicators[b.dataset.ind]);
+      /* FBMA рисует собственный набор средних и заменяет обычные EMA/SMA */
+      b.classList.toggle('superseded', fbmaOn && (b.dataset.ind === 'ema' || b.dataset.ind === 'sma'));
+    } else if (b.dataset.style) b.classList.toggle('active', state.chartStyle === b.dataset.style);
   });
 }
 

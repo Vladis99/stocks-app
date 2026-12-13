@@ -804,6 +804,44 @@ button.rm:hover { color: var(--red); background: rgba(239, 68, 68, 0.12); }
   color: #2dd4bf;
   border-color: rgba(45, 212, 191, 0.5);
 }
+/* пока включён FBMA, обычные EMA/SMA не рисуются — кнопки приглушаем */
+.ind-btn.superseded { opacity: 0.4; }
+
+/* логотип тикера: монограмма, поверх неё — картинка, если она есть */
+.logo {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  overflow: hidden;
+  font-size: 8.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: #e2e8f0;
+  background: #24304a;
+  margin-right: 7px;
+  vertical-align: middle;
+}
+.logo img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+.logo.has-img { background: #fff; }
+.logo-lg {
+  width: 26px;
+  height: 26px;
+  font-size: 10.5px;
+  margin-right: 9px;
+}
+.detail-sym-row {
+  display: flex;
+  align-items: center;
+}
 
 .ind-sep {
   width: 1px;
