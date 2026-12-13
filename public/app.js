@@ -122,6 +122,17 @@ const LS_DRAWINGS = 'stocks-app.drawings.v1';
 const LS_RANGE = 'stocks-app.range.v1';
 const LS_ALERTS = 'stocks-app.alerts.v1';
 const LS_LEFT_W = 'stocks-app.leftwidth.v1';
+const LS_LOGO_COLORS = 'stocks-app.logocolors.v1'; /* тикер -> цвет значка */
+
+/* Палитра для выбора цвета значка тикера: 24 готовых цвета + свой цвет */
+const LOGO_PALETTE = [
+  '#ef4444', '#dc2626', '#f97316', '#ea580c',
+  '#f59e0b', '#eab308', '#a3e635', '#84cc16',
+  '#22c55e', '#16a34a', '#10b981', '#14b8a6',
+  '#06b6d4', '#0ea5e9', '#3b82f6', '#2563eb',
+  '#6366f1', '#8b5cf6', '#a855f7', '#d946ef',
+  '#ec4899', '#f43f5e', '#94a3b8', '#475569',
+];
 
 /* Группы списка наблюдения — пользовательские: [{id, name, auto}].
    Создаются кнопкой «+ Группа», тикеры распределяются перетаскиванием.
@@ -256,6 +267,7 @@ const state = {
   alertsUnread: 0,      // сработавшие, не просмотренные
   userGroups: null,     // пользовательские группы: [{id, name, auto, seed?}]
   assign: {},           // symbol -> id группы (нет записи = «Без группы»)
+  logoColors: null,     // symbol -> цвет значка (выбирается кликом по логотипу)
   view: null,           // окно графика [i0, i1] при зуме (null = всё)
   priceZoom: 1,         // ручной масштаб цены (1 = авто-подгонка)
   axisDrag: null,       // перетаскивание ценовой/временной оси
@@ -939,7 +951,18 @@ function cellFor(col, symbol, q, parts) {
     case 'name':
       return el('td', 'col-name', q.name || '');
     case 'price': {
-      const td = el('td', 'num price', q.price != null ? priceFmt(q.price, q.currency) : '—');
+      const td = el('td', 'num price');
+      td.appendChild(document.createTextNode(q.price != null ? priceFmt(q.price, q.currency) : '—'));
+      /* стрелка направления за торговую сессию (для инструментов без сессии —
+         за последний торговый день): зелёная вверх, красная вниз */
+      const dir = q.change != null ? q.change
+        : (q.changePercent != null ? q.changePercent : (q.previousClose != null && q.price != null ? q.price - q.previousClose : null));
+      if (dir != null && Math.abs(dir) > 1e-9) {
+        const rising = dir > 0;
+        const arrow = el('span', 'price-arrow ' + (rising ? 'up' : 'down'), rising ? '▲' : '▼');
+        arrow.title = rising ? 'Выше закрытия предыдущей сессии' : 'Ниже закрытия предыдущей сессии';
+        td.appendChild(arrow);
+      }
       const prev = state.lastPrices.get(symbol);
       if (prev != null && q.price != null && prev !== q.price) {
         td.classList.add(q.price > prev ? 'flash-up' : 'flash-down');
@@ -1391,7 +1414,15 @@ function logoColor(sym) {
 function logoChip(symbol, extraClass) {
   const box = el('span', 'logo' + (extraClass ? ' ' + extraClass : ''));
   box.textContent = logoInitials(symbol);
-  box.style.background = logoColor(symbol);
+  const custom = state.logoColors ? state.logoColors[symbol] : null;
+  box.style.background = custom || logoColor(symbol);
+  if (custom) box.classList.add('custom');
+  box.title = 'Клик — выбрать цвет значка';
+  box.addEventListener('click', (e) => {
+    e.stopPropagation(); /* не открывать карточку тикера */
+    e.preventDefault();
+    openLogoPalette(symbol, box);
+  });
   const img = document.createElement('img');
   img.alt = '';
   img.decoding = 'async';
@@ -1403,6 +1434,65 @@ function logoChip(symbol, extraClass) {
   return box;
 }
 
+/* ---------- Палитра цвета значка тикера ---------- */
+
+let logoPaletteEl = null;
+
+function closeLogoPalette() {
+  if (logoPaletteEl) { logoPaletteEl.remove(); logoPaletteEl = null; }
+}
+
+function setLogoColor(symbol, color) {
+  if (!state.logoColors) state.logoColors = {};
+  if (color) state.logoColors[symbol] = color;
+  else delete state.logoColors[symbol];
+  saveLS(LS_LOGO_COLORS, state.logoColors);
+  closeLogoPalette();
+  renderWatchlist();
+  renderDetailHeader(state.lastChart || {});
+}
+
+function openLogoPalette(symbol, anchor) {
+  if (logoPaletteEl && logoPaletteEl.dataset.symbol === symbol) { closeLogoPalette(); return; }
+  closeLogoPalette();
+  const pal = el('div', 'logo-palette');
+  pal.dataset.symbol = symbol;
+  const current = state.logoColors ? state.logoColors[symbol] : null;
+
+  for (const c of LOGO_PALETTE) {
+    const sw = el('button', 'logo-swatch' + (current === c ? ' active' : ''));
+    sw.style.background = c;
+    sw.title = c;
+    sw.addEventListener('click', (e) => { e.stopPropagation(); setLogoColor(symbol, c); });
+    pal.appendChild(sw);
+  }
+  const reset = el('button', 'logo-swatch logo-swatch-reset', '×');
+  reset.title = 'Сбросить цвет (вернуть автоматический)';
+  reset.addEventListener('click', (e) => { e.stopPropagation(); setLogoColor(symbol, null); });
+  pal.appendChild(reset);
+
+  /* произвольный цвет: системный пикер, чтобы не ограничивать 24 оттенками */
+  const customWrap = el('label', 'logo-swatch logo-swatch-custom');
+  customWrap.title = 'Свой цвет…';
+  const customInput = document.createElement('input');
+  customInput.type = 'color';
+  customInput.value = /^#[0-9a-f]{6}$/i.test(current || '') ? current : '#2dd4bf';
+  customInput.addEventListener('click', (e) => e.stopPropagation());
+  customInput.addEventListener('change', () => { setLogoColor(symbol, customInput.value); });
+  customWrap.appendChild(customInput);
+  pal.appendChild(customWrap);
+
+  document.body.appendChild(pal);
+  const r = anchor.getBoundingClientRect();
+  const pw = pal.offsetWidth || 180;
+  const ph = pal.offsetHeight || 80;
+  const left = Math.max(6, Math.min(r.left, window.innerWidth - pw - 6));
+  const top = (r.bottom + ph + 8 < window.innerHeight) ? r.bottom + 6 : Math.max(6, r.top - ph - 6);
+  pal.style.left = left + 'px';
+  pal.style.top = top + 'px';
+  logoPaletteEl = pal;
+}
+
 function renderDetailHeader(r) {
   r = r || {}; /* шапку можно обновлять и без загруженного графика */
   const q = state.quotes.get(state.selected);
@@ -1412,15 +1502,17 @@ function renderDetailHeader(r) {
   symEl.textContent = splitSymbol(state.selected).display;
   if (state.headerLogoFor !== state.selected) {
     state.headerLogoFor = state.selected;
-    const head = symEl.parentElement;
-    let row = head.querySelector('.detail-sym-row');
+    /* контейнер ищем от стабильного родителя .detail-title: если искать
+       от symEl.parentElement, после первого же обёртывания это окажется
+       сама строка с логотипом — и логотипы начнут гнездиться друг в друге */
+    const title = document.querySelector('.detail-title') || symEl.parentElement;
+    let row = title.querySelector('.detail-sym-row');
     if (!row) {
       row = el('div', 'detail-sym-row');
-      head.insertBefore(row, symEl);
+      title.insertBefore(row, symEl);
       row.appendChild(symEl);
     }
-    const oldLogo = row.querySelector('.logo');
-    if (oldLogo) oldLogo.remove();
+    row.querySelectorAll('.logo').forEach((n) => n.remove());
     row.insertBefore(logoChip(state.selected, 'logo-lg'), symEl);
   }
 
@@ -2849,6 +2941,123 @@ function buildIntervalSelect() {
   sel.value = String(state.intervalSec);
 }
 
+/* ---------- Стакан ---------- */
+
+let obTimer = null;
+
+function ensureObPanel() {
+  let panel = $('#obPanel');
+  if (panel) return panel;
+  panel = el('div', 'ob-panel');
+  panel.id = 'obPanel';
+  panel.hidden = true;
+  panel.innerHTML = '<div class="ob-head"><span class="ob-title">Стакан</span>'
+    + '<button class="ob-close" title="Закрыть">×</button></div>'
+    + '<div class="ob-body"></div><div class="ob-note"></div>';
+  const wrap = $('.chart-wrap');
+  if (wrap) wrap.appendChild(panel);
+  const close = panel.querySelector('.ob-close');
+  if (close) close.addEventListener('click', (e) => { e.stopPropagation(); closeOrderBook(); });
+  return panel;
+}
+
+function toggleOrderBook() {
+  const panel = ensureObPanel();
+  if (panel.hidden) openOrderBook();
+  else closeOrderBook();
+}
+
+function openOrderBook() {
+  const panel = ensureObPanel();
+  if (!state.selected) return;
+  panel.hidden = false;
+  const btn = $('#obBtn');
+  if (btn) btn.classList.add('active');
+  loadOrderBook();
+  clearInterval(obTimer);
+  obTimer = setInterval(loadOrderBook, 4000); /* обновляем, пока панель открыта */
+}
+
+function closeOrderBook() {
+  const panel = $('#obPanel');
+  if (panel) panel.hidden = true;
+  const btn = $('#obBtn');
+  if (btn) btn.classList.remove('active');
+  clearInterval(obTimer);
+  obTimer = null;
+}
+
+async function loadOrderBook() {
+  const panel = ensureObPanel();
+  if (panel.hidden || !state.selected) return;
+  const symbol = state.selected;
+  try {
+    const r = await fetchJSON(`/api/orderbook/${encodeURIComponent(symbol)}`);
+    if (state.selected !== symbol) return; /* ответ устарел */
+    renderOrderBook(r);
+  } catch (err) {
+    if (state.selected !== symbol) return;
+    const body = panel.querySelector('.ob-body');
+    body.textContent = '';
+    body.appendChild(el('div', 'ob-empty', 'Стакан недоступен: ' + (err.message || 'нет данных')));
+    panel.querySelector('.ob-note').textContent = '';
+  }
+}
+
+function renderOrderBook(r) {
+  const panel = ensureObPanel();
+  const body = panel.querySelector('.ob-body');
+  const note = panel.querySelector('.ob-note');
+  panel.querySelector('.ob-title').textContent = `Стакан · ${splitSymbol(r.symbol).display}`;
+  body.textContent = '';
+
+  /* объём: у крипты доли монеты (0.00012) — округление до двух знаков съедало их */
+  const fmtQty = (v) => {
+    if (v == null) return '—';
+    if (v >= 1000) return numShort(v);
+    const digits = v >= 1 ? 2 : (v >= 0.01 ? 4 : 6);
+    return v.toLocaleString('ru-RU', { maximumFractionDigits: digits });
+  };
+
+  const all = [...(r.bids || []), ...(r.asks || [])];
+  const maxQty = Math.max(1, ...all.map((x) => x.qty || 0));
+
+  const row = (x, cls) => {
+    const d = el('div', 'ob-row ' + cls);
+    const bar = el('span', 'ob-bar');
+    bar.style.width = `${Math.min(100, ((x.qty || 0) / maxQty) * 100)}%`;
+    d.appendChild(bar);
+    d.appendChild(el('span', 'ob-price', numFull(x.price)));
+    d.appendChild(el('span', 'ob-qty', fmtQty(x.qty)));
+    return d;
+  };
+
+  /* аски показываем от худшего к лучшему, биды — от лучшего вниз */
+  for (const a of (r.asks || []).slice().reverse()) body.appendChild(row(a, 'ask'));
+  const bestAsk = r.asks && r.asks.length ? r.asks[0].price : null;
+  const bestBid = r.bids && r.bids.length ? r.bids[0].price : null;
+  const mid = el('div', 'ob-mid');
+  mid.textContent = (bestBid != null && bestAsk != null)
+    ? `спред ${numFull(bestAsk - bestBid)}`
+    : (bestBid != null || bestAsk != null ? 'односторонний' : 'нет заявок');
+  body.appendChild(mid);
+  for (const b of (r.bids || [])) body.appendChild(row(b, 'bid'));
+
+  if (r.trades && r.trades.length) {
+    const tape = el('div', 'ob-tape');
+    tape.appendChild(el('div', 'ob-tape-head', 'последние сделки'));
+    for (const t of r.trades.slice(0, 12)) {
+      const line = el('div', 'ob-trade ' + (t.side === 'buy' ? 'buy' : 'sell'));
+      line.appendChild(el('span', 'ob-t-time', t.time || ''));
+      line.appendChild(el('span', 'ob-t-price', numFull(t.price)));
+      line.appendChild(el('span', 'ob-t-qty', fmtQty(t.qty)));
+      tape.appendChild(line);
+    }
+    body.appendChild(tape);
+  }
+  note.textContent = r.note || '';
+}
+
 function buildRangeBar() {
   const bar = $('#rangeBar');
   bar.textContent = '';
@@ -2874,11 +3083,21 @@ function buildRangeBar() {
     else showCut();
   });
   bar.appendChild(cut);
+
+  const ob = el('button', 'range-btn', 'Стакан');
+  ob.id = 'obBtn';
+  ob.title = 'Стакан: для крипты — реальная глубина Binance, для МосБиржи — бид/аск и лента сделок (полный стакан ISS отдаёт по подписке)';
+  ob.addEventListener('click', () => toggleOrderBook());
+  bar.appendChild(ob);
+
   updateRangeBar();
 }
 
 function updateRangeBar() {
-  $$('.range-btn').forEach((b) => b.classList.toggle('active', b.dataset.range === state.range));
+  $$('.range-btn').forEach((b) => {
+    if (b.id === 'cutBtn' || b.id === 'obBtn') return;
+    b.classList.toggle('active', b.dataset.range === state.range);
+  });
 }
 
 function buildIndicatorBar() {
@@ -3198,6 +3417,7 @@ function bindEvents() {
       if (!e.target.closest('.alerts-wrap')) toggleAlertsPanel(false);
       if (!e.target.closest('.groups-wrap')) toggleGroupsPanel(false);
       if (!e.target.closest('#alertForm')) closeAlertForm();
+      if (!e.target.closest('.logo-palette') && !e.target.closest('.logo')) closeLogoPalette();
     }
   });
 
@@ -3594,6 +3814,11 @@ function init() {
     : [];
   state.alertsUnread = state.alerts.filter((a) => a.state === 'fired').length;
   renderAlertsBadge();
+
+  const savedLogoColors = loadLS(LS_LOGO_COLORS, {});
+  state.logoColors = (savedLogoColors && typeof savedLogoColors === 'object' && !Array.isArray(savedLogoColors))
+    ? savedLogoColors
+    : {};
 
   initUserGroups();
   initGroupMode();
