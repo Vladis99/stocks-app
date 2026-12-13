@@ -138,6 +138,9 @@ const SYMBOL_ALIASES = new Map(Object.entries({
   CRUDE: { to: 'CL=F', label: 'WTI Crude Oil' },
   CRUDEOIL: { to: 'CL=F', label: 'WTI Crude Oil' },
   GOLD: { to: 'GC=F', label: 'Gold futures' },
+  XAUUSD: { to: 'GC=F', label: 'Золото: спот-пара → фьючерс GC=F (Yahoo спот-золото не отдаёт)' },
+  XAGUSD: { to: 'SI=F', label: 'Серебро: спот-пара → фьючерс SI=F' },
+  DXY: { to: 'DX-Y.NYB', label: 'Индекс доллара (DXY)' },
   SILVER: { to: 'SI=F', label: 'Silver futures' },
   COPPER: { to: 'HG=F', label: 'Copper futures' },
   NATGAS: { to: 'NG=F', label: 'Natural Gas futures' },
@@ -178,6 +181,96 @@ function resolveSymbolAlias(raw) {
   const fut = /^([A-Z0-9]{1,8})1!$/.exec(s);
   if (fut) return { from: s, to: fut[1] + '=F', label: fut[1] + ' — непрерывный фьючерс' };
   return null;
+}
+
+/* ================================================================
+ *  Символы TradingView: EXCHANGE:TICKER и EXCHANGE-TICKER (из ссылок)
+ *  NYMEX:CL1! · RUS-BR1! · NASDAQ:AAPL · FX:EURUSD · BINANCE:BTCUSDT
+ *  Набор префиксов — те, что реально встречаются в ссылках и на графике.
+ * ================================================================ */
+
+/* тип источника, к которому относится биржа TradingView */
+const TV_EXCHANGES = {
+  MOEX: 'moex', SPB: 'spb',
+  SPBFUT: 'forts', RUS: 'forts', FORTS: 'forts',
+  NYMEX: 'fut', COMEX: 'fut', CBOT: 'fut', CME: 'fut', ICEUS: 'fut', NYBOT: 'fut', EUREX: 'fut',
+  FX: 'fx', FX_IDC: 'fx', OANDA: 'fx', FOREXCOM: 'fx',
+  TVC: 'tvc',
+  NASDAQ: 'us', NYSE: 'us', AMEX: 'us', ARCA: 'us', CBOE: 'us', OTC: 'us', BATS: 'us',
+  HKEX: 'hk', SSE: 'ss', SZSE: 'sz', TSE: 'jp', LSE: 'lse', TSX: 'tsx', ASX: 'asx',
+  XETR: 'de', FWB: 'de', GETTEX: 'de',
+  BINANCE: 'crypto', BYBIT: 'crypto', OKX: 'crypto', COINBASE: 'crypto',
+  BITSTAMP: 'crypto', KRAKEN: 'crypto', KUCOIN: 'crypto', MEXC: 'crypto', GATEIO: 'crypto',
+};
+
+/* суффиксы Yahoo для локальных рынков */
+const TV_SUFFIX = {
+  hk: '.HK', ss: '.SS', sz: '.SZ', jp: '.T', lse: '.L', tsx: '.TO', asx: '.AX', de: '.DE',
+};
+
+/**
+ * Символ TradingView -> наш тикер (null, если это не символ с биржевым префиксом).
+ * Понимает и форму из ссылки: ru.tradingview.com/symbols/RUS-BR1!/
+ */
+function fromTvSymbol(raw) {
+  const s = normalizeSymbolInput(raw);
+  let prefix = null;
+  let ticker = null;
+
+  const byColon = /^([A-Z_]+):(.+)$/.exec(s);
+  if (byColon) {
+    prefix = byColon[1];
+    ticker = byColon[2];
+  } else {
+    /* дефис — разделитель в URL; «BTC-USD» не трогаем: префикса нет в таблице */
+    const byDash = /^([A-Z_]+)-(.+)$/.exec(s);
+    if (byDash && TV_EXCHANGES[byDash[1]]) {
+      prefix = byDash[1];
+      ticker = byDash[2];
+    }
+  }
+  if (!prefix || !ticker || !TV_EXCHANGES[prefix]) return null;
+
+  const kind = TV_EXCHANGES[prefix];
+  if (kind === 'moex') return `MOEX:${ticker}`;
+  if (kind === 'spb') return `SPB:${ticker}`;
+  if (kind === 'forts') return ticker; /* RUS:BR1!, SPBFUT:MX1! */
+
+  if (kind === 'fut') {
+    /* NYMEX:CL1! -> CL=F, COMEX:GC1! -> GC=F, NYMEX:CLZ6 -> CL=F */
+    const cont = /^([A-Z0-9]{1,6})1!$/.exec(ticker);
+    if (cont) return `${cont[1]}=F`;
+    if (ticker.endsWith('=F')) return ticker;
+    const contract = /^([A-Z]{1,3})[FGHJKMNQUVXZ]\d{1,2}$/.exec(ticker);
+    if (contract) return `${contract[1]}=F`;
+    return ticker;
+  }
+
+  if (kind === 'fx') {
+    const alias = SYMBOL_ALIASES.get(ticker);
+    if (alias) return alias.to; /* OANDA:XAUUSD -> GC=F */
+    return /^[A-Z]{6}$/.test(ticker) ? `${ticker}=X` : ticker;
+  }
+
+  if (kind === 'tvc') {
+    const alias = SYMBOL_ALIASES.get(ticker);
+    if (alias) return alias.to;
+    if (/^[A-Z]{6}$/.test(ticker)) return `${ticker}=X`; /* TVC:USDRUB -> USDRUB=X */
+    return ticker;
+  }
+
+  if (kind === 'crypto') {
+    const pair = /^([A-Z0-9]{2,10})(USDT|USD|USDC|BUSD)$/.exec(ticker);
+    return pair ? `${pair[1]}-USD` : ticker; /* BINANCE:BTCUSDT -> BTC-USD */
+  }
+
+  if (kind === 'us') return ticker;
+
+  const suffix = TV_SUFFIX[kind];
+  if (!suffix) return ticker;
+  /* HKEX:700 -> 0700.HK, SSE:600519 -> 600519.SS */
+  const code = kind === 'hk' && /^\d{1,4}$/.test(ticker) ? ticker.padStart(4, '0') : ticker;
+  return `${code}${suffix}`;
 }
 
 /* ================================================================
@@ -1305,17 +1398,19 @@ function hourTail(points) {
  * чтобы интерфейс показал, во что превратился тикер.
  */
 async function getQuote(raw) {
-  const input = normalizeSymbolInput(raw);
+  const typed = normalizeSymbolInput(raw);
+  const tv = fromTvSymbol(typed);
+  const input = tv || typed;
   const alias = resolveSymbolAlias(input);
   const q = await getQuoteCore(alias ? alias.to : input);
-  if (alias && q) {
+  const resolved = alias ? alias.to : input;
+  if (q && resolved !== typed) {
     /* symbol — ИСХОДНЫЙ тикер: интерфейс ищет строку списка именно по нему,
-       затем заменяет её на resolved и показывает подсказку. Если оставить
-       канонический, строка с псевдонимом останется без данных. */
-    q.symbol = input;
-    q.resolved = alias.to;
-    q.alias = alias.from;
-    q.aliasLabel = alias.label;
+       затем заменяет её на resolved и показывает подсказку. */
+    q.symbol = typed;
+    q.resolved = resolved;
+    q.alias = typed;
+    q.aliasLabel = alias ? alias.label : 'Символ TradingView';
   }
   return q;
 }
@@ -1412,7 +1507,7 @@ async function getHistory(raw, range) {
 }
 
 async function getHistoryCore(raw, range) {
-  const rawUp = String(raw).toUpperCase();
+  const rawUp = fromTvSymbol(raw) || String(raw).toUpperCase();
   const parsed = parseSymbol(rawUp);
   const rng = RANGES.includes(range) ? range : '4h';
 
@@ -1556,6 +1651,17 @@ async function searchAll(q) {
   const primary = cyr ? [...mx, ...sp, ...yf] : [...yf, ...mx, ...sp];
   const seen = new Set();
   const items = [];
+  /* символ TradingView целиком: NYMEX:CL1!, RUS-BR1!, BINANCE:BTCUSDT … */
+  const tv = fromTvSymbol(q);
+  if (tv) {
+    items.push({
+      symbol: tv,
+      name: `Символ TradingView · ${q.trim()}`,
+      exchange: 'TradingView',
+      type: 'tradingview',
+    });
+    seen.add(tv.toUpperCase());
+  }
   /* непрерывные фьючерсы FORTS — по любому запросу про MX, BR, Brent … */
   const qt = q.trim();
   for (const spec of Object.values(CONTINUOUS_FUTURES)) {

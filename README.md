@@ -150,17 +150,30 @@ On Windows you can double-click `scripts\start.cmd` (foreground) or `scripts\sta
 | `AAPL`, `^GSPC`, `BTC-USD` | Yahoo | без префикса |
 | `SBER`, `GAZP` | авто | сервер сам выберет биржу |
 | `IRUS2` | МосБиржа | псевдоним TradingView → `MOEX:MCFTR` (индекс полной доходности) |
+| `RUS-BR1!`, `SPBFUT:MX1!` | МосБиржа · FORTS | символ TradingView → `BR1!`, `MX1!` (дефис — как в ссылке tradingview) |
+| `NYMEX:CL1!`, `COMEX:GC1!` | Yahoo | непрерывный фьючерс биржи → `CL=F`, `GC=F` |
+| `TVC:UKOIL`, `TVC:USDRUB` | Yahoo | площадка TVC → через таблицу псевдонимов / `USDRUB=X` |
+| `FX:EURUSD` | Yahoo | валютная пара → `EURUSD=X` |
+| `NASDAQ:AAPL`, `NYSE:IBM` | Yahoo | биржевой префикс отбрасывается |
+| `HKEX:700`, `SSE:600519` | Yahoo | локальный рынок → `0700.HK`, `600519.SS` |
+| `BINANCE:BTCUSDT` | Yahoo | крипто-пара → `BTC-USD` |
 | `HSI1!` | Yahoo | псевдоним TradingView → `^HSI` (Hang Seng, спот-индекс) |
 | `USDRUBF`, `EURRUBF` | Yahoo | непрерывные валютные фьючерсы → `USDRUB=X`, `EURRUB=X` |
 | `BRENT`, `BRENTOIL`, `НЕФТЬ`, `UKOIL` | Yahoo | Brent → `BZ=F` |
 | `WTI`, `USOIL`, `OIL`, `CRUDE` | Yahoo | WTI → `CL=F` (в TradingView `OIL` — это WTI, Brent там `UKOIL`) |
 | `GOLD`, `NATGAS` | Yahoo | народные названия сырья → `GC=F`, `NG=F` |
+| `DXY`, `XAUUSD` | Yahoo | индекс доллара и спот-золото → `DX-Y.NYB`, `GC=F` |
 | `SPX`, `US500`, `NDX`, `US100`, `DAX`, `NIKKEI` | Yahoo | названия индексов → `^GSPC`, `^NDX`, `^GDAXI`, `^N225` |
 
 Псевдонимы подставляются при добавлении и в поиске: сервер вернёт
 `resolved`/`alias`, список сам заменит тикер на поддерживаемый и покажет
 подсказку. Для непрерывных фьючерсов `ES1!`, `CL1!` и т.п. работает
 общее правило `XXX1! → XXX=F`.
+
+**Символ TradingView можно вставлять как есть** — вместе с биржевым префиксом,
+`RUS-BR1!` или `NYMEX:CL1!`. Хост и [ru.]tradingview.com можно отбросить:
+символ берётся из адреса страницы (`/symbols/RUS-BR1!/`). После добавления
+в списке останется уже канонический тикер (`BR1!`, `CL=F`).
 
 Если сделок на СПБ ещё не было (утро/выходной), цена берётся с МосБиржи (для рос. бумаг) или Yahoo (для иностранных) — та же бумага, источник подписан в карточке.
 
