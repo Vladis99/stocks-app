@@ -697,6 +697,17 @@ td.price { font-weight: 600; }
 .flash-down { animation: flashDown 0.8s ease-out; }
 @keyframes flashDown { 0% { background-color: rgba(239, 68, 68, 0.38); } 100% { background-color: transparent; } }
 
+/* стрелка направления цены за сессию (справа от значения) */
+.price-arrow {
+  font-size: 8.5px;
+  line-height: 1;
+  margin-left: 4px;
+  vertical-align: 1.5px;
+  letter-spacing: 0;
+}
+.price-arrow.up { color: var(--green); }
+.price-arrow.down { color: var(--red); }
+
 td.col-spark canvas { display: block; }
 
 td.col-rm { text-align: right; }

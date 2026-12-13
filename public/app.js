@@ -951,7 +951,18 @@ function cellFor(col, symbol, q, parts) {
     case 'name':
       return el('td', 'col-name', q.name || '');
     case 'price': {
-      const td = el('td', 'num price', q.price != null ? priceFmt(q.price, q.currency) : '—');
+      const td = el('td', 'num price');
+      td.appendChild(document.createTextNode(q.price != null ? priceFmt(q.price, q.currency) : '—'));
+      /* стрелка направления за торговую сессию (для инструментов без сессии —
+         за последний торговый день): зелёная вверх, красная вниз */
+      const dir = q.change != null ? q.change
+        : (q.changePercent != null ? q.changePercent : (q.previousClose != null && q.price != null ? q.price - q.previousClose : null));
+      if (dir != null && Math.abs(dir) > 1e-9) {
+        const rising = dir > 0;
+        const arrow = el('span', 'price-arrow ' + (rising ? 'up' : 'down'), rising ? '▲' : '▼');
+        arrow.title = rising ? 'Выше закрытия предыдущей сессии' : 'Ниже закрытия предыдущей сессии';
+        td.appendChild(arrow);
+      }
       const prev = state.lastPrices.get(symbol);
       if (prev != null && q.price != null && prev !== q.price) {
         td.classList.add(q.price > prev ? 'flash-up' : 'flash-down');
