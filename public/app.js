@@ -1986,22 +1986,38 @@ function renderChart() {
     ctx.stroke();
   }
 
-  /* облако между парами средних (как в FBMA: отдельно EMA и отдельно SMA) */
-  function cloudFill(a, b, fill) {
+  /* облако между парами средних (как в FBMA): зелёное, когда быстрая средняя
+     выше медленной, и красное, когда ниже — с разрывом на пересечениях */
+  function cloudFill(a, b) {
     if (!a || !b) return;
-    const idx = [];
-    for (let k = 0; k < a.length; k++) if (a[k] != null && b[k] != null) idx.push(k);
-    if (idx.length < 2) return;
-    ctx.beginPath();
-    for (const k of idx) ctx.lineTo(X(pts[k][0]), Yp(a[k]));
-    for (let j = idx.length - 1; j >= 0; j--) ctx.lineTo(X(pts[idx[j]][0]), Yp(b[idx[j]]));
-    ctx.closePath();
-    ctx.fillStyle = fill;
-    ctx.fill();
+    const UP = 'rgba(34,197,94,0.16)';
+    const DOWN = 'rgba(239,68,68,0.16)';
+    let seg = [];
+    const flush = () => {
+      if (seg.length >= 2) {
+        const isUp = a[seg[seg.length - 1]] >= b[seg[seg.length - 1]];
+        ctx.beginPath();
+        for (const k of seg) ctx.lineTo(X(pts[k][0]), Yp(a[k]));
+        for (let j = seg.length - 1; j >= 0; j--) ctx.lineTo(X(pts[seg[j]][0]), Yp(b[seg[j]]));
+        ctx.closePath();
+        ctx.fillStyle = isUp ? UP : DOWN;
+        ctx.fill();
+      }
+      seg = [];
+    };
+    for (let k = 0; k < a.length; k++) {
+      if (a[k] == null || b[k] == null) { flush(); continue; }
+      if (seg.length) {
+        const last = seg[seg.length - 1];
+        if ((a[k] >= b[k]) !== (a[last] >= b[last])) flush(); /* пересечение средних */
+      }
+      seg.push(k);
+    }
+    flush();
   }
   if (fbmaOn) {
-    cloudFill(fbEma1, fbEma2, 'rgba(34,211,238,0.10)');
-    cloudFill(fbSma1, fbSma2, 'rgba(244,114,182,0.08)');
+    cloudFill(fbEma1, fbEma2);
+    cloudFill(fbSma1, fbSma2);
   }
 
   /* скользящие средние поверх цены + легенда (позиции по фактической ширине текста) */
