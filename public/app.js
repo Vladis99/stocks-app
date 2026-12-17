@@ -1351,6 +1351,58 @@ function closeDetail() {
   $('main').classList.remove('with-detail');
 }
 
+/** Индекс первого бара с меткой времени >= t (бинарный поиск). */
+function firstBarAtOrAfter(pts, t) {
+  let lo = 0, hi = pts.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (pts[mid][0] < t) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo < pts.length ? lo : pts.length - 1;
+}
+
+/**
+ * Стартовое окно графика после загрузки.
+ * 1Ч и 4Ч отдаются с годовым запасом истории (чтобы линии, нарисованные на
+ * других ТФ, оставались в данных и EMA 200 считалась), но открывать такой
+ * массив целиком — каша из тысяч баров. Поэтому по умолчанию показываем
+ * только последние ~120 баров, остальное — колесом мыши / перетаскиванием.
+ * Если на тикере есть нарисованные линии, не попавшие в это окно, окно
+ * расширяется влево до самой ранней из них — рисунок не должен «пропадать»
+ * при переключении таймфрейма.
+ */
+function defaultView(range, chart) {
+  const pts = chart && chart.points ? chart.points : [];
+  const n = pts.length;
+  if (!n) return null;
+
+  let view = null;
+  if (range === '1h' || range === '4h') {
+    const wrap = $('#chartWrap');
+    const width = wrap && wrap.clientWidth ? wrap.clientWidth : 820;
+    const plot = Math.max(320, width - 62 - 72);
+    const want = Math.max(60, Math.min(160, Math.round(plot / 5.5)));
+    if (n > want) view = [n - want, n];
+  }
+
+  const lines = (state.drawings && state.drawings.lines) || [];
+  if (lines.length) {
+    const winStart = view ? pts[view[0]][0] : pts[0][0];
+    let earliest = null;
+    for (const L of lines) {
+      for (const t of [L.t1, L.t2]) {
+        if (t >= pts[0][0] && t < winStart) {
+          const idx = firstBarAtOrAfter(pts, t);
+          if (earliest == null || idx < earliest) earliest = idx;
+        }
+      }
+    }
+    if (earliest != null) view = [Math.max(0, earliest - 5), view ? view[1] : n];
+  }
+  return view;
+}
+
 async function loadChart() {
   if (!state.selected) return;
   const symbol = state.selected;
@@ -1376,7 +1428,7 @@ async function loadChart() {
       toast(`Для ${splitSymbol(state.selected).display} нет свечей ${prev ? prev.label : r.range} — открыт дневной график`);
     }
     state.lastChart = r;
-    state.view = null;
+    state.view = defaultView(state.range, r);
     state.drawPts = [];
     state.drawCursor = null;
     if (r.resolved && r.resolved !== symbol) state.drawings = drawingsFor(state.selected);
@@ -2073,6 +2125,34 @@ function renderChart() {
   const drawnMa = maLines.filter((l) => l.s && l.s.some((v) => v != null));
   for (const l of drawnMa) {
     for (const v of l.s) if (v != null) { if (v < min) min = v; if (v > max) max = v; }
+  }
+  /* нарисованные линии и уровни участвуют в шкале цены: иначе объект,
+     нарисованный на другом таймфрейме, оказывается за пределами видимого
+     диапазона цен и молча обрезается клипом */
+  {
+    const DR0 = state.drawings || { lines: [], levels: [] };
+    const visFrom = pts[0][0];
+    const visTo = pts[pts.length - 1][0];
+    for (const L of DR0.lines) {
+      const lo = Math.min(L.t1, L.t2);
+      const hi = Math.max(L.t1, L.t2);
+      if (hi < visFrom || lo > visTo) continue; /* отрезок вне окна — его не видно */
+      if (L.t2 === L.t1) {
+        if (L.p1 < min) min = L.p1;
+        if (L.p1 > max) max = L.p1;
+        continue;
+      }
+      const priceAt = (t) => L.p1 + (L.p2 - L.p1) * ((t - L.t1) / (L.t2 - L.t1));
+      for (const t of [Math.max(lo, visFrom), Math.min(hi, visTo)]) {
+        const v = priceAt(t);
+        if (v < min) min = v;
+        if (v > max) max = v;
+      }
+    }
+    for (const lv of DR0.levels) {
+      if (lv.p < min) min = lv.p;
+      if (lv.p > max) max = lv.p;
+    }
   }
   const padY = (max - min) * 0.08 || Math.abs(max) * 0.001 || 1;
   min -= padY; max += padY;

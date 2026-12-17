@@ -66,3 +66,14 @@ test('края области точные', () => {
   assert.ok(Math.abs(a.X(ts[0]) - pad.l) < 0.01);
   assert.ok(Math.abs(a.X(a.t1) - (pad.l + iw)) < 0.01);
 });
+
+test('время до начала данных — левее края, а не приклеено к нему', () => {
+  const ts = dailyTwoWeeks();
+  const a = buildTimeAxis(ts, 0, ts.length, pad, iw);
+  const before = ts[0] - 3 * D;
+  assert.ok(a.X(before) < pad.l, 'якорь старше данных должен уходить левее графика');
+  /* и обратное преобразование для него тоже честное */
+  assert.ok(Math.abs(a.invX(a.X(before)) - before) < 1000);
+  /* две разные старые даты не должны схлопываться в одну точку */
+  assert.ok(a.X(ts[0] - 5 * D) < a.X(before));
+});
