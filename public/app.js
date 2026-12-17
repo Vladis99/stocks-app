@@ -222,7 +222,7 @@ const INDICATOR_DEFS = [
   { key: 'macd', label: 'MACD', title: 'MACD (12, 26, 9): линия, сигнальная, гистограмма' },
   { key: 'ema', label: 'EMA', title: 'EMA 20, 50, 100 и 200 поверх цены' },
   { key: 'sma', label: 'SMA', title: 'SMA 200 поверх цены (пунктир)' },
-  { key: 'fbma', label: 'FBMA', title: 'FBMA: 2 EMA + 2 SMA с подписями значений, облако между ними и ATR-панель (стоп/тейк по ATR). Пока включён, заменяет обычный набор EMA/SMA' },
+  { key: 'fbma', label: 'FBMA', title: 'FBMA: EMA 20/50/100/200 + SMA 200 с подписями значений, облако между EMA 20 и 50 и ATR-панель (стоп/тейк по ATR). Пока включён, заменяет обычный набор EMA/SMA' },
 ];
 
 const CHART_STYLES = [
@@ -231,12 +231,13 @@ const CHART_STYLES = [
 ];
 
 /* FBMA — набор средних + ATR-панель, как в одноимённом индикаторе TradingView.
-   Показ подписей значений и облака включены всегда; периоды — базовые. */
+   Состав: четыре EMA (20/50/100/200) и SMA 200; облако — только между
+   быстрыми EMA 20 и 50. Подписи значений — для всех линий. */
 const FBMA = {
-  emaFast: 20,
-  emaSlow: 50,
-  smaFast: 100,
-  smaSlow: 200,
+  ema: [20, 50, 100, 200],
+  colors: ['#22d3ee', '#818cf8', '#fbbf24', '#fb7185'],
+  sma: 200,
+  smaColor: '#e2e8f0',
   atr: 14,
   slMult: 1.0,
   tpMult: 1.5,
@@ -2044,10 +2045,8 @@ function renderChart() {
   const ema100F = emaOn ? calcEMA(closesFull, 100) : null;
   const ema200F = emaOn ? calcEMA(closesFull, 200) : null;
   const sma200F = smaOn ? calcSMA(closesFull, 200) : null;
-  const fbEma1F = fbmaOn ? calcEMA(closesFull, FBMA.emaFast) : null;
-  const fbEma2F = fbmaOn ? calcEMA(closesFull, FBMA.emaSlow) : null;
-  const fbSma1F = fbmaOn ? calcSMA(closesFull, FBMA.smaFast) : null;
-  const fbSma2F = fbmaOn ? calcSMA(closesFull, FBMA.smaSlow) : null;
+  const fbEmaF = fbmaOn ? FBMA.ema.map((p) => calcEMA(closesFull, p)) : null;
+  const fbSmaF = fbmaOn ? calcSMA(closesFull, FBMA.sma) : null;
   const atrF = fbmaOn ? calcATR(full, FBMA.atr) : null;
   const rsiF = ind.rsi ? calcRSI(closesFull, 14) : null;
   const macdF = ind.macd ? calcMACD(closesFull, 12, 26, 9) : null;
@@ -2057,10 +2056,8 @@ function renderChart() {
   const ema100 = cut(ema100F);
   const ema200 = cut(ema200F);
   const sma200 = cut(sma200F);
-  const fbEma1 = cut(fbEma1F);
-  const fbEma2 = cut(fbEma2F);
-  const fbSma1 = cut(fbSma1F);
-  const fbSma2 = cut(fbSma2F);
+  const fbEmas = fbEmaF ? fbEmaF.map(cut) : null;
+  const fbSma = cut(fbSmaF);
   const rsi = cut(rsiF);
   /* дивергенции цены и RSI: цена идёт дальше, импульс — нет.
      Считаются по видимому окну, показываем не больше трёх последних. */
@@ -2116,10 +2113,14 @@ function renderChart() {
   if (ema100) maLines.push({ s: ema100, color: '#38bdf8', label: 'EMA 100' });
   if (ema200) maLines.push({ s: ema200, color: '#fb7185', label: 'EMA 200' });
   if (sma200) maLines.push({ s: sma200, color: '#e2e8f0', label: 'SMA 200', dash: [5, 4] });
-  if (fbEma1) maLines.push({ s: fbEma1, color: '#22d3ee', label: `EMA ${FBMA.emaFast}` });
-  if (fbEma2) maLines.push({ s: fbEma2, color: '#818cf8', label: `EMA ${FBMA.emaSlow}` });
-  if (fbSma1) maLines.push({ s: fbSma1, color: '#fbbf24', label: `SMA ${FBMA.smaFast}`, dash: [6, 4] });
-  if (fbSma2) maLines.push({ s: fbSma2, color: '#f472b6', label: `SMA ${FBMA.smaSlow}`, dash: [6, 4] });
+  if (fbEmas) {
+    fbEmas.forEach((s, i) => maLines.push({
+      s,
+      color: FBMA.colors[i % FBMA.colors.length],
+      label: `EMA ${FBMA.ema[i]}`,
+    }));
+  }
+  if (fbSma) maLines.push({ s: fbSma, color: FBMA.smaColor, label: `SMA ${FBMA.sma}`, dash: [6, 4] });
   /* в окне может не оказаться данных (например, EMA 200 при <200 барах) —
      такую линию не рисуем и не подписываем, чтобы не врать легендой */
   const drawnMa = maLines.filter((l) => l.s && l.s.some((v) => v != null));
@@ -2265,9 +2266,10 @@ function renderChart() {
     }
     flush();
   }
-  if (fbmaOn) {
-    cloudFill(fbEma1, fbEma2);
-    cloudFill(fbSma1, fbSma2);
+  if (fbmaOn && fbEmas) {
+    /* облако только между быстрыми EMA 20 и 50; между долгими средними
+       заливки нет — она только засоряла график */
+    cloudFill(fbEmas[0], fbEmas[1]);
   }
 
   /* скользящие средние поверх цены + легенда (позиции по фактической ширине текста) */
