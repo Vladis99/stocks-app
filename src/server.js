@@ -54,18 +54,22 @@ const yahooQuoteCache = new Map(); // ticker -> { at, data }
 const moexListCache = new Map();   // board -> { at, bySecid }
 const moexSparkCache = new Map();   // ticker -> { at, points }
 const spbListCache = new Map();     // 'eqf' | 'rus' -> { at, byTicker }
+const chartCache = new Map();       // 'SYMBOL|range' -> { at, data }
 
 const YF_QUOTE_TTL = 10_000;
 const MOEX_LIST_TTL = 10_000;
 const MOEX_SPARK_TTL = 60_000;
 const SPB_LIST_TTL = 15_000;
+const CHART_TTL = 15_000;
 
 /* диапазоны графиков; 4h собирается агрегацией часовых свечей */
 const RANGES = ['1d', '1h', '4h', '1mo', '6mo', '1y', '1w', '5y'];
+/* 1ч и 4ч держат тот же горизонт в год, что и 1Д: иначе линия, нарисованная
+   на дневке, при переключении на часовик уезжала за край данных и пропадала */
 const YF_RANGE = {
   '1d': { range: '1d', interval: '5m' },
-  '1h': { range: '3mo', interval: '1h' },
-  '4h': { range: '6mo', interval: '1h' },
+  '1h': { range: '1y', interval: '1h' },
+  '4h': { range: '1y', interval: '1h' },
   '1w': { range: '4y', interval: '1wk' },
   '1mo': { range: '1mo', interval: '1d' },
   '6mo': { range: '6mo', interval: '1d' },
@@ -74,8 +78,8 @@ const YF_RANGE = {
 };
 const MOEX_RANGE = {
   '1d': { interval: '10', label: '10m', days: null },
-  '1h': { interval: '60', label: '1h', days: 40 },
-  '4h': { interval: '60', label: '4h', days: 90 },
+  '1h': { interval: '60', label: '1h', days: 380 },
+  '4h': { interval: '60', label: '4h', days: 380 },
   '1w': { interval: '7', label: '1wk', days: 1460 },
   '1mo': { interval: '24', label: '1d', days: 35 },
   '6mo': { interval: '24', label: '1d', days: 195 },
@@ -663,10 +667,15 @@ async function moexCandles(ticker, range, eng) {
   for (const base of paths) {
     const all = [];
     const seen = new Set();
-    for (const w of windows) {
+    /* окна запрашиваются параллельно (по 4) — год часовиков это 15 запросов,
+       последовательно они складывались бы в секунды ожидания */
+    const chunks = await mapPool(windows, 4, async (w) => {
       const url = issUrl(`${base}?iss.meta=off&interval=${cfg.interval}&from=${fmtYmd(daysAgo(w.start))}&till=${fmtYmd(daysAgo(w.end))}`);
       const json = await getJSON(url, ISS_OPTS);
-      for (const r of zipIss(json.candles)) {
+      return zipIss(json.candles);
+    });
+    for (const rows of chunks) {
+      for (const r of rows) {
         const p = MOEX_CANDLE_MAP(r);
         if (!seen.has(p[0])) { seen.add(p[0]); all.push(p); }
       }
@@ -1891,8 +1900,14 @@ async function handleApi(u, res) {
   const chartMatch = u.pathname.match(/^\/api\/chart\/([^/]+)$/);
   if (chartMatch) {
     const raw = decodeURIComponent(chartMatch[1]);
+    const range = u.searchParams.get('range') || '4h';
+    const key = `${raw.toUpperCase()}|${range}`;
+    const hit = chartCache.get(key);
     try {
-      const data = await getHistory(raw, u.searchParams.get('range') || '4h');
+      if (hit && Date.now() - hit.at < CHART_TTL) return sendJSON(res, 200, hit.data);
+      const data = await getHistory(raw, range);
+      chartCache.set(key, { at: Date.now(), data });
+      if (chartCache.size > 300) chartCache.clear();
       return sendJSON(res, 200, data);
     } catch (err) {
       return sendJSON(res, err.status || 404, { error: err.message || 'Не найдено' });
