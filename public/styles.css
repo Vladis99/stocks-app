@@ -138,11 +138,25 @@ main {
     min-height: 0;
     overflow: auto;
   }
-  main .detail {
+  /* правая колонка такая же по высоте: график тянется до низа, а не
+     обрывается на 400 px посреди экрана */
+  main .detail,
+  #detailPlaceholder {
     position: sticky;
     top: 72px;
-    max-height: calc(100vh - 90px);
+    height: calc(100vh - 116px);
+    min-height: 460px;
+  }
+  main .detail {
+    display: flex;
+    flex-direction: column;
     overflow-y: auto;
+  }
+  main .detail > * { flex: 0 0 auto; }
+  main .detail > .chart-wrap {
+    flex: 1 1 0;
+    min-height: 260px;
+    height: auto;
   }
 }
 

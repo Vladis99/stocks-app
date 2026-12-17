@@ -1722,6 +1722,13 @@ function renderCutPart(a, verdictSel, rowsSel) {
 
 let cutSeq = 0;
 
+/** Перерисовать график после изменения вёрстки (открыли/закрыли «Разрез»:
+ *  высота графика в колонке меняется, канвас должен подстроиться). */
+function rerenderChartSoon() {
+  if (!state.selected || !state.lastChart) return;
+  requestAnimationFrame(() => renderChart());
+}
+
 function showCut() {
   const r = state.lastChart;
   const tf = (RANGES.find((x) => x.key === state.range) || {}).label || state.range;
@@ -1729,6 +1736,7 @@ function showCut() {
   $('#cutBtn').classList.add('active');
   $('#cutBlock').hidden = false;
   $('#cutTitle').textContent = `⚡ Разрез — ${tf}`;
+  rerenderChartSoon();
 
   /* данных не хватает: показываем это явно, а не оставляем на экране
      цифры с предыдущего таймфрейма */
@@ -1755,6 +1763,7 @@ function hideCut() {
   cutSeq++;
   $('#cutBlock').hidden = true;
   $('#cutBtn').classList.remove('active');
+  rerenderChartSoon();
 }
 
 async function loadDailyCut() {
@@ -1809,7 +1818,19 @@ function fmtFullTick(ts) {
   return date + (state.range === '5y' ? ' ' + d.getFullYear() : '');
 }
 
-function baseChartHeight() {
+/** Высота .chart-wrap, если её задаёт flex-раскладка (десктопная правая
+ *  колонка тянется до низа экрана); 0 — раскладка фиксированная (узкий экран). */
+function chartWrapFlexHeight() {
+  const wrap = $('#chartWrap');
+  if (!wrap) return 0;
+  const grow = getComputedStyle(wrap).flexGrow;
+  if (!grow || grow === '0') return 0;
+  return wrap.clientHeight || 0;
+}
+
+function baseChartHeight(paneSum) {
+  const avail = chartWrapFlexHeight();
+  if (avail > 0) return Math.max(180, Math.round(avail - (paneSum || 0)));
   return Math.round(Math.min(Math.max(window.innerHeight * 0.40, 240), 400));
 }
 
@@ -1931,8 +1952,8 @@ function renderChart() {
 
   /* нет данных */
   if (!r || !r.points || r.points.length < 2) {
-    const H0 = baseChartHeight();
-    wrap.style.height = H0 + 'px';
+    const H0 = baseChartHeight(0);
+    wrap.style.height = chartWrapFlexHeight() ? '' : H0 + 'px';
     const W = Math.max(320, wrap.clientWidth);
     const ctx = setupCanvas(canvas, W, H0);
     ctx.clearRect(0, 0, W, H0);
@@ -2002,13 +2023,16 @@ function renderChart() {
   /* раскладка панелей */
   const pad = { l: 62, r: 72, t: 16, b: 26 };
   const gap = 10;
-  const base = baseChartHeight();
   const paneDefs = [];
   if (showVol) paneDefs.push({ id: 'vol', h: 62 });
   if (rsi) paneDefs.push({ id: 'rsi', h: 96 });
   if (macd) paneDefs.push({ id: 'macd', h: 82 });
-  const H = base + paneDefs.reduce((a, p) => a + p.h + gap, 0);
-  wrap.style.height = H + 'px';
+  const paneSum = paneDefs.reduce((a, p) => a + p.h + gap, 0);
+  /* в десктопной раскладке график занимает всю высоту правой колонки
+     (высоту меряем у flex-контейнера до отрисовки), в узкой — прежний clamp */
+  const base = baseChartHeight(paneSum);
+  const H = base + paneSum;
+  wrap.style.height = chartWrapFlexHeight() ? '' : H + 'px';
   const W = Math.max(320, wrap.clientWidth);
   const ctx = setupCanvas(canvas, W, H);
   ctx.clearRect(0, 0, W, H);
@@ -3771,6 +3795,24 @@ function bindEvents() {
   window.addEventListener('resize', () => {
     if (state.selected && state.lastChart) renderChart();
   });
+
+  /* правая колонка тянется за высотой окна: если контейнер графика поменял
+     размер (догрузились шрифты, открыли/закрыли «Разрез», потянули окно) —
+     канвас должен подстроиться под новую высоту */
+  if (typeof ResizeObserver === 'function') {
+    const wrap = $('#chartWrap');
+    if (wrap) {
+      let raf = 0;
+      new ResizeObserver(() => {
+        cancelAnimationFrame(raf);
+        raf = requestAnimationFrame(() => {
+          if (!state.selected || !state.lastChart) return;
+          const g = state.chartGeom;
+          if (!g || Math.abs(g.H - wrap.clientHeight) > 1) renderChart();
+        });
+      }).observe(wrap);
+    }
+  }
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
