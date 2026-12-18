@@ -28,6 +28,16 @@ body {
 
 [hidden] { display: none !important; }
 
+/* предупреждение: сервер запущен на старом коде (src/server.js менялся позже) */
+.stale-warn {
+  padding: 8px 20px;
+  background: #5a3d0a;
+  color: #fde68a;
+  border-bottom: 1px solid #b45309;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
 .muted { color: var(--muted); font-size: 12.5px; }
 
 /* ---------- Шапка ---------- */
@@ -138,11 +148,25 @@ main {
     min-height: 0;
     overflow: auto;
   }
-  main .detail {
+  /* правая колонка такая же по высоте: график тянется до низа, а не
+     обрывается на 400 px посреди экрана */
+  main .detail,
+  #detailPlaceholder {
     position: sticky;
     top: 72px;
-    max-height: calc(100vh - 90px);
+    height: calc(100vh - 116px);
+    min-height: 460px;
+  }
+  main .detail {
+    display: flex;
+    flex-direction: column;
     overflow-y: auto;
+  }
+  main .detail > * { flex: 0 0 auto; }
+  main .detail > .chart-wrap {
+    flex: 1 1 0;
+    min-height: 260px;
+    height: auto;
   }
 }
 
@@ -576,6 +600,18 @@ table.watch th.drop-right { box-shadow: inset -2px 0 0 var(--accent); }
   line-height: 1.55;
 }
 
+/* блок системных уведомлений в панели колокольчика */
+.notif-box {
+  padding: 8px 9px 9px;
+  margin-bottom: 6px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: rgba(79, 140, 255, 0.06);
+}
+.notif-title { font-size: 12.5px; font-weight: 600; margin-bottom: 2px; }
+.notif-status { font-size: 11px; line-height: 1.35; }
+.notif-actions { display: flex; gap: 6px; margin-top: 7px; flex-wrap: wrap; }
+
 .alert-row {
   display: flex;
   align-items: center;
@@ -909,6 +945,22 @@ button.rm:hover { color: var(--red); background: rgba(239, 68, 68, 0.12); }
   display: flex;
   align-items: center;
 }
+
+/* подсказка о линиях за пределами видимого окна */
+.chart-hint {
+  position: absolute;
+  left: 68px;
+  bottom: 30px;
+  z-index: 5;
+  padding: 4px 10px;
+  font-size: 11px;
+  color: #2dd4bf;
+  background: rgba(10, 15, 24, 0.85);
+  border: 1px solid rgba(45, 212, 191, 0.45);
+  border-radius: 999px;
+  cursor: pointer;
+}
+.chart-hint:hover { background: rgba(45, 212, 191, 0.14); }
 
 /* ---------- Стакан ---------- */
 .ob-panel {

@@ -1,0 +1,61 @@
+{
+  "pollSec": 15,
+  "rules": [
+    {
+      "id": "sber-above-280",
+      "type": "price_above",
+      "symbol": "MOEX:SBER",
+      "level": 280,
+      "cooldownMin": 30
+    },
+    {
+      "id": "sber-below-260",
+      "type": "price_below",
+      "symbol": "MOEX:SBER",
+      "level": 260,
+      "cooldownMin": 30
+    },
+    {
+      "id": "aapl-spike-2pct",
+      "type": "spike_pct",
+      "symbol": "AAPL",
+      "windowMin": 15,
+      "thresholdPct": 2,
+      "cooldownMin": 30
+    },
+    {
+      "id": "br-rsi-overbought",
+      "type": "rsi_zone",
+      "symbol": "BR1!",
+      "range": "4h",
+      "period": 14,
+      "zone": "overbought",
+      "level": 70
+    },
+    {
+      "id": "br-rsi-oversold",
+      "type": "rsi_zone",
+      "symbol": "BR1!",
+      "range": "4h",
+      "period": 14,
+      "zone": "oversold",
+      "level": 30
+    },
+    {
+      "id": "imoex-cross-ema200",
+      "type": "price_cross_ma",
+      "symbol": "MOEX:IMOEX",
+      "range": "1y",
+      "ma": "ema",
+      "period": 200
+    },
+    {
+      "id": "aapl-golden-cross",
+      "type": "ma_cross",
+      "symbol": "AAPL",
+      "range": "1y",
+      "fast": 50,
+      "slow": 200
+    }
+  ]
+}

@@ -44,7 +44,10 @@
       return 1;
     };
     const compAt = (t) => {
-      if (t <= allTs[0]) return Math.max(0, (t - allTs[0]) * slopeAt(0));
+      /* до начала данных — линейное продолжение ВЛЕВО, а не обрезка в 0:
+         якорь линии/измерения из более старого периода не должен
+         схлопываться в левый край (X = pad.l) и «приклеиваться» к нему */
+      if (t <= allTs[0]) return (t - allTs[0]) * slopeAt(0);
       if (t >= allTs[n - 1]) return comp[n - 1] + (t - allTs[n - 1]) * slopeAt(n - 1);
       let lo = 0, hi = n - 1;
       while (hi - lo > 1) {

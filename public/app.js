@@ -53,6 +53,16 @@ function splitSymbol(raw) {
   return { source: null, ticker: String(raw).toUpperCase(), display: String(raw).toUpperCase() };
 }
 
+/**
+ * Плашка биржи рядом с тикером. У MOEX она лишняя — биржа и так понятна
+ * по группам (акции РФ, индексы, валюта…). SPB оставляем: SPB:SBER и
+ * MOEX:SBER живут в одной группе «Акции РФ», и их надо различать.
+ */
+function sourceTag(parts) {
+  if (!parts.source || parts.source === 'MOEX') return null;
+  return el('span', 'tag src-' + parts.source.toLowerCase(), parts.source);
+}
+
 /* ---------- Форматирование ---------- */
 
 const nfCache = new Map();
@@ -112,7 +122,7 @@ function sourceLabel(q) {
 
 /* ================= Состояние ================= */
 
-const DEFAULT_SYMBOLS = ['AAPL', 'NVDA', 'MOEX:IMOEX', 'MOEX:SBER', 'MOEX:GAZP', 'SPB:AAPL', 'BABA', '0700.HK', 'BTC-USD', 'BR1!', 'MX1!', 'USD000UTSTOM', 'CNYRUB_TOM'];
+const DEFAULT_SYMBOLS = ['AAPL', 'NVDA', 'MOEX:IMOEX', 'MOEX:SBER', 'MOEX:GAZP', 'BABA', '0700.HK', 'BTC-USD', 'BR1!', 'MX1!', 'USD000UTSTOM', 'CNYRUB_TOM'];
 const POPULAR = ['AAPL', 'NVDA', 'MOEX:IMOEX', 'MOEX:SBER', 'MOEX:GAZP', 'SPB:TSLA', 'BABA', '0700.HK', '000001.SS', 'MX1!', 'BR1!', 'USD000UTSTOM', 'CNYRUB_TOM', 'EURUSD=X', 'USDCNY=X', 'BTC-USD', 'ETH-USD', 'BZ=F', 'GC=F'];
 const LS_SYMBOLS = 'stocks-app.watchlist.v1';
 const LS_INTERVAL = 'stocks-app.interval.v1';
@@ -222,7 +232,7 @@ const INDICATOR_DEFS = [
   { key: 'macd', label: 'MACD', title: 'MACD (12, 26, 9): линия, сигнальная, гистограмма' },
   { key: 'ema', label: 'EMA', title: 'EMA 20, 50, 100 и 200 поверх цены' },
   { key: 'sma', label: 'SMA', title: 'SMA 200 поверх цены (пунктир)' },
-  { key: 'fbma', label: 'FBMA', title: 'FBMA: 2 EMA + 2 SMA с подписями значений, облако между ними и ATR-панель (стоп/тейк по ATR). Пока включён, заменяет обычный набор EMA/SMA' },
+  { key: 'fbma', label: 'FBMA', title: 'FBMA: EMA 20/50/100/200 + SMA 200 с подписями значений, облако между EMA 20 и 50 и ATR-панель (стоп/тейк по ATR). Пока включён, заменяет обычный набор EMA/SMA' },
 ];
 
 const CHART_STYLES = [
@@ -231,16 +241,20 @@ const CHART_STYLES = [
 ];
 
 /* FBMA — набор средних + ATR-панель, как в одноимённом индикаторе TradingView.
-   Показ подписей значений и облака включены всегда; периоды — базовые. */
+   Состав: четыре EMA (20/50/100/200) и SMA 200; облако — только между
+   быстрыми EMA 20 и 50. Подписи значений — для всех линий. */
 const FBMA = {
-  emaFast: 20,
-  emaSlow: 50,
-  smaFast: 100,
-  smaSlow: 200,
+  ema: [20, 50, 100, 200],
+  colors: ['#22d3ee', '#818cf8', '#fbbf24', '#fb7185'],
+  sma: 200,
+  smaColor: '#e2e8f0',
   atr: 14,
   slMult: 1.0,
   tpMult: 1.5,
 };
+
+/* RSI: период 14, жёлтая MA по RSI — 14 (как в индикаторе RSI на TradingView) */
+const RSI_MA_PERIOD = 14;
 
 const state = {
   symbols: null,
@@ -265,6 +279,7 @@ const state = {
   cutOpen: false,       // открыт ли авторазрез
   alerts: [],           // алерты по цене: {id, symbol, level, dir, state, firedAt, priceAtFire}
   alertsUnread: 0,      // сработавшие, не просмотренные
+  notifications: [],    // последние уведомления серверных сценариев (сессия)
   userGroups: null,     // пользовательские группы: [{id, name, auto, seed?}]
   assign: {},           // symbol -> id группы (нет записи = «Без группы»)
   logoColors: null,     // symbol -> цвет значка (выбирается кликом по логотипу)
@@ -927,7 +942,8 @@ function cellFor(col, symbol, q, parts) {
       const td = el('td', 'col-symbol');
       td.appendChild(logoChip(symbol));
       td.appendChild(el('span', 'sym', parts.display));
-      if (parts.source) td.appendChild(el('span', 'tag src-' + parts.source.toLowerCase(), parts.source));
+      const tg = sourceTag(parts);
+      if (tg) td.appendChild(tg);
       return td;
     }
     if (key === 'name') {
@@ -945,7 +961,8 @@ function cellFor(col, symbol, q, parts) {
       const td = el('td', 'col-symbol');
       td.appendChild(logoChip(symbol));
       td.appendChild(el('span', 'sym', parts.display));
-      if (parts.source) td.appendChild(el('span', 'tag src-' + parts.source.toLowerCase(), parts.source));
+      const tg = sourceTag(parts);
+      if (tg) td.appendChild(tg);
       return td;
     }
     case 'name':
@@ -1128,22 +1145,35 @@ function autoSymbols() {
 function applyQuotes(quotes) {
   const map = new Map(state.quotes);
   const aliasNotes = new Set();
+  let symbolsChanged = false;
   for (const q of quotes || []) {
     let key = q.symbol;
     if (q.resolved && q.resolved !== q.symbol) {
       const i = state.symbols.indexOf(q.symbol);
       if (i !== -1) {
-        state.symbols[i] = q.resolved;
-        if (state.assign[q.symbol] != null) state.assign[q.resolved] = state.assign[q.symbol];
-        delete state.assign[q.symbol];
-        saveLS(LS_SYMBOLS, state.symbols);
-        saveAssign();
+        const already = state.symbols.indexOf(q.resolved);
+        if (already !== -1 && already !== i) {
+          /* такая бумага уже есть в списке (SPB:AAPL → AAPL) — строку-псевдоним
+             убираем, чтобы не было двух одинаковых строк */
+          state.symbols.splice(i, 1);
+          delete state.assign[q.symbol];
+        } else {
+          state.symbols[i] = q.resolved;
+          if (state.assign[q.symbol] != null) state.assign[q.resolved] = state.assign[q.symbol];
+          delete state.assign[q.symbol];
+        }
+        if (state.selected === q.symbol) state.selected = q.resolved;
+        symbolsChanged = true;
       }
       if (q.alias) aliasNotes.add(`${q.alias} → ${q.resolved}`);
       key = q.resolved;
       q.symbol = key;
     }
     map.set(key, q);
+  }
+  if (symbolsChanged) {
+    saveLS(LS_SYMBOLS, state.symbols);
+    saveAssign();
   }
   state.quotes = map;
   for (const note of aliasNotes) toast(`Тикер ${note}`);
@@ -1196,8 +1226,37 @@ async function refreshChartSilent() {
   finally { chartRefreshBusy = false; }
 }
 
+/**
+ * Проверка актуальности: /api/health сравнивает время запуска процесса с
+ * mtime src/server.js (stale — сервер крутит старый код), а mtime public/app.js
+ * сравниваем с тем, что видели при загрузке страницы (appMtime изменился —
+ * интерфейс на сервере новее открытой вкладки, нужен Ctrl+F5).
+ */
+let uiSeenAppMtime = null;
+async function checkServerHealth() {
+  let h;
+  try { h = await fetchJSON('/api/health'); } catch { return; }
+  const box = $('#staleWarn');
+  if (!box) return;
+  const msgs = [];
+  if (h && h.appMtime) {
+    if (uiSeenAppMtime == null) uiSeenAppMtime = h.appMtime;
+    else if (h.appMtime !== uiSeenAppMtime) {
+      msgs.push('Интерфейс на сервере обновился — нажмите Ctrl+F5, чтобы загрузить новую версию.');
+    }
+  }
+  if (h && h.stale) {
+    const fmt = (ms) => new Date(ms).toLocaleString('ru-RU');
+    msgs.push(`⚠ Сервер запущен ${fmt(h.startedAt)}, а его код изменён позже (${fmt(h.codeMtime)}). `
+      + 'Перезапустите сервер (scripts\\stop.cmd → scripts\\start.cmd) — иначе серверная часть работает по-старому.');
+  }
+  box.hidden = !msgs.length;
+  if (msgs.length) box.textContent = msgs.join(' ');
+}
+
 async function refreshNow(fetchAll) {
   scheduleNext();
+  checkServerHealth();
   const fetchSyms = fetchAll ? state.symbols.slice() : autoSymbols();
   if (fetchSyms.length) {
     const url = '/api/quotes?symbols=' + encodeURIComponent(fetchSyms.join(','));
@@ -1293,7 +1352,8 @@ function renderSuggest(items) {
       const parts = splitSymbol(it.symbol);
       const li = el('li');
       const symSpan = el('span', 'sug-sym', parts.display);
-      if (parts.source) symSpan.appendChild(el('span', 'tag src-' + parts.source.toLowerCase(), parts.source));
+      const st = sourceTag(parts);
+      if (st) symSpan.appendChild(st);
       li.appendChild(symSpan);
       li.appendChild(el('span', 'sug-name', it.name || ''));
       if (it.exchange) li.appendChild(el('span', 'sug-exch', it.exchange));
@@ -1331,7 +1391,8 @@ function openDetail(symbol) {
   state.measures = [];
   state.measureAnchor = null;
   setDrawTool(null);
-  $('#detailSymbol').textContent = splitSymbol(symbol).display;
+  const sp0 = splitSymbol(symbol);
+  $('#detailSymbol').textContent = sp0.source ? `${sp0.source}:${sp0.display}` : sp0.display;
   $('#detailName').textContent = '';
   $('#detailPrice').textContent = '…';
   $('#detailChange').textContent = '';
@@ -1351,10 +1412,88 @@ function closeDetail() {
   $('main').classList.remove('with-detail');
 }
 
+/** Индекс первого бара с меткой времени >= t (бинарный поиск). */
+function firstBarAtOrAfter(pts, t) {
+  let lo = 0, hi = pts.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (pts[mid][0] < t) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo < pts.length ? lo : pts.length - 1;
+}
+
+/** Индекс последнего бара с меткой времени <= t (или -1). */
+function lastBarAtOrBefore(pts, t) {
+  let lo = 0, hi = pts.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (pts[mid][0] <= t) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo - 1;
+}
+
+/** Сколько баров комфортно показывать в окне при текущей ширине графика. */
+function wantBars() {
+  const wrap = $('#chartWrap');
+  const width = wrap && wrap.clientWidth ? wrap.clientWidth : 820;
+  const plot = Math.max(320, width - 62 - 72);
+  return Math.max(60, Math.min(160, Math.round(plot / 5.5)));
+}
+
+/**
+ * Стартовое окно графика после загрузки.
+ *
+ * Правила (в порядке приоритета):
+ *  1. Смена таймфрейма того же тикера — сохраняем видимый ДИАПАЗОН ДАТ
+ *     (как TradingView), если он влезает в читаемое число баров (≤ 1.35×want).
+ *     Например, смотря последний месяц на 1Д и переходя на 4Ч, видим тот же
+ *     месяц; год на 1Д → на 4Ч это 500 баров, поэтому откатываемся к п.2.
+ *  2. 1Ч и 4Ч — всегда последние ~120 баров (год истории остаётся в памяти
+ *     и доступен колесом мыши / перетаскиванием).
+ *  Нарисованные линии окно НЕ расширяют: иначе старая линия «склеивала»
+ *  график в сотни баров. Если линии вне окна — внизу подсказка
+ *  «↤ линий вне окна: N — показать», по клику окно расширяется до них.
+ */
+function defaultView(range, chart, prev) {
+  const pts = chart && chart.points ? chart.points : [];
+  const n = pts.length;
+  if (!n) return null;
+  const want = wantBars();
+  const maxPreserve = Math.round(want * 1.35);
+  const intraday = range === '1h' || range === '4h';
+
+  let view = null;
+
+  /* 1) смена таймфрейма — держим тот же диапазон дат, если он помещается */
+  if (prev && prev.points && prev.points.length && prev.range && prev.range !== range) {
+    const pPts = prev.points;
+    let p0 = 0, p1 = pPts.length;
+    if (Array.isArray(prev.view)) {
+      p0 = Math.max(0, Math.min(prev.view[0], pPts.length - 1));
+      p1 = Math.max(p0 + 1, Math.min(prev.view[1], pPts.length));
+    }
+    const i0 = firstBarAtOrAfter(pts, pPts[p0][0]);
+    const i1 = lastBarAtOrBefore(pts, pPts[p1 - 1][0]);
+    const count = i1 - i0 + 1;
+    if (count >= 10 && count <= maxPreserve) view = [i0, i1 + 1];
+  }
+
+  /* 2) «близкий» старт для внутридневных ТФ */
+  if (!view && intraday && n > want) view = [n - want, n];
+
+  return view;
+}
+
 async function loadChart() {
   if (!state.selected) return;
   const symbol = state.selected;
   const range = state.range;
+  /* снимок прошлого графика до await: для сохранения диапазона дат при смене ТФ */
+  const prevSnap = (state.lastChart && state.lastChart.points && state.lastChart.points.length)
+    ? { points: state.lastChart.points, range: state.lastChart.range, view: state.view }
+    : null;
   const status = $('#chartStatus');
   status.textContent = 'Загрузка…';
   status.hidden = false;
@@ -1376,7 +1515,7 @@ async function loadChart() {
       toast(`Для ${splitSymbol(state.selected).display} нет свечей ${prev ? prev.label : r.range} — открыт дневной график`);
     }
     state.lastChart = r;
-    state.view = null;
+    state.view = defaultView(state.range, r, prevSnap);
     state.drawPts = [];
     state.drawCursor = null;
     if (r.resolved && r.resolved !== symbol) state.drawings = drawingsFor(state.selected);
@@ -1496,10 +1635,16 @@ function openLogoPalette(symbol, anchor) {
 function renderDetailHeader(r) {
   r = r || {}; /* шапку можно обновлять и без загруженного графика */
   const q = state.quotes.get(state.selected);
-  const price = q && q.price != null ? q.price : r.price;
+  /* цена и изменение строго из одного источника: если есть котировка —
+     только её поля; данные графика (prevClose другого рынка) не подмешиваем,
+     иначе получались «изменения» вроде 177$ − 326$ = −46% */
+  const haveQuote = !!(q && q.price != null);
+  const price = haveQuote ? q.price : r.price;
   const currency = (q && q.currency !== undefined) ? q.currency : r.currency;
   const symEl = $('#detailSymbol');
-  symEl.textContent = splitSymbol(state.selected).display;
+  const sp = splitSymbol(state.selected);
+  /* префикс биржи показываем и в заголовке: SPB:AAPL и AAPL — разные строки */
+  symEl.textContent = sp.source ? `${sp.source}:${sp.display}` : sp.display;
   if (state.headerLogoFor !== state.selected) {
     state.headerLogoFor = state.selected;
     /* контейнер ищем от стабильного родителя .detail-title: если искать
@@ -1523,7 +1668,6 @@ function renderDetailHeader(r) {
     name = (q && q.name) || r.name || '';
     const exchange = (q && q.exchange) || r.exchange || '';
     if (exchange) name += ' · ' + exchange;
-    if (q && q.note) name += '  (' + q.note + ')';
   }
   $('#detailName').textContent = name;
 
@@ -1542,9 +1686,11 @@ function renderDetailHeader(r) {
   if (price != null) state.lastHeaderPrice = price;
 
   let change = null, pct = null;
-  if (q && q.change != null) {
-    change = q.change;
-    pct = q.changePercent;
+  if (haveQuote) {
+    if (q.change != null) {
+      change = q.change;
+      pct = q.changePercent;
+    }
   } else if (r.previousClose != null && price != null) {
     change = price - r.previousClose;
     pct = (change / r.previousClose) * 100;
@@ -1722,6 +1868,13 @@ function renderCutPart(a, verdictSel, rowsSel) {
 
 let cutSeq = 0;
 
+/** Перерисовать график после изменения вёрстки (открыли/закрыли «Разрез»:
+ *  высота графика в колонке меняется, канвас должен подстроиться). */
+function rerenderChartSoon() {
+  if (!state.selected || !state.lastChart) return;
+  requestAnimationFrame(() => renderChart());
+}
+
 function showCut() {
   const r = state.lastChart;
   const tf = (RANGES.find((x) => x.key === state.range) || {}).label || state.range;
@@ -1729,6 +1882,7 @@ function showCut() {
   $('#cutBtn').classList.add('active');
   $('#cutBlock').hidden = false;
   $('#cutTitle').textContent = `⚡ Разрез — ${tf}`;
+  rerenderChartSoon();
 
   /* данных не хватает: показываем это явно, а не оставляем на экране
      цифры с предыдущего таймфрейма */
@@ -1755,6 +1909,7 @@ function hideCut() {
   cutSeq++;
   $('#cutBlock').hidden = true;
   $('#cutBtn').classList.remove('active');
+  rerenderChartSoon();
 }
 
 async function loadDailyCut() {
@@ -1809,7 +1964,19 @@ function fmtFullTick(ts) {
   return date + (state.range === '5y' ? ' ' + d.getFullYear() : '');
 }
 
-function baseChartHeight() {
+/** Высота .chart-wrap, если её задаёт flex-раскладка (десктопная правая
+ *  колонка тянется до низа экрана); 0 — раскладка фиксированная (узкий экран). */
+function chartWrapFlexHeight() {
+  const wrap = $('#chartWrap');
+  if (!wrap) return 0;
+  const grow = getComputedStyle(wrap).flexGrow;
+  if (!grow || grow === '0') return 0;
+  return wrap.clientHeight || 0;
+}
+
+function baseChartHeight(paneSum) {
+  const avail = chartWrapFlexHeight();
+  if (avail > 0) return Math.max(180, Math.round(avail - (paneSum || 0)));
   return Math.round(Math.min(Math.max(window.innerHeight * 0.40, 240), 400));
 }
 
@@ -1924,6 +2091,83 @@ function axisHit(g, px, py) {
   return null;
 }
 
+/** Линии вне видимого окна (но в пределах загруженных данных): счётчик и
+ *  индекс самой ранней из них — чтобы предложить кнопкой расширить окно. */
+function offViewInfo(pts, full) {
+  const lines = (state.drawings && state.drawings.lines) || [];
+  if (!lines.length || !pts.length || !full.length) return { count: 0, earliest: null };
+  const visA = pts[0][0];
+  const visB = pts[pts.length - 1][0];
+  const dataA = full[0][0];
+  const dataB = full[full.length - 1][0];
+  let count = 0;
+  let earliest = null;
+  for (const L of lines) {
+    const lo = Math.min(L.t1, L.t2);
+    const hi = Math.max(L.t1, L.t2);
+    if (hi >= visA && lo <= visB) continue;      /* видимая часть есть */
+    if (hi < dataA || lo > dataB) continue;      /* вне загруженных данных */
+    count++;
+    const idx = firstBarAtOrAfter(full, Math.max(lo, dataA));
+    if (earliest == null || idx < earliest) earliest = idx;
+  }
+  return { count, earliest };
+}
+
+/** Показать/спрятать подсказку «линий вне окна» под графиком. */
+function updateOffViewHint(pts, full) {
+  const hint = $('#offViewHint');
+  if (!hint) return;
+  const info = offViewInfo(pts, full);
+  state.offViewLines = info;
+  if (info.count > 0) {
+    hint.hidden = false;
+    hint.textContent = `↤ линий вне окна: ${info.count} — показать`;
+  } else {
+    hint.hidden = true;
+  }
+}
+
+/** Клик по подсказке: расширить окно просмотра до самой ранней линии. */
+function expandViewToDrawings() {
+  if (!state.lastChart || !state.lastChart.points) return;
+  const full = state.lastChart.points;
+  const lines = (state.drawings && state.drawings.lines) || [];
+  if (!lines.length) return;
+  const dataA = full[0][0];
+  const dataB = full[full.length - 1][0];
+  let earliest = null;
+  for (const L of lines) {
+    for (const t of [L.t1, L.t2]) {
+      const tt = Math.max(dataA, Math.min(dataB, t));
+      const idx = firstBarAtOrAfter(full, tt);
+      if (earliest == null || idx < earliest) earliest = idx;
+    }
+  }
+  if (earliest == null) return;
+  const end = Array.isArray(state.view) ? state.view[1] : full.length;
+  state.view = [Math.max(0, Math.min(earliest - 3, end - 15)), end];
+  hover.idx = null;
+  renderChart();
+}
+
+/** SMA по ряду с пропусками (null): окно из `period` подряд идущих
+ *  непустых значений; пока в окне есть дыра — результат null. */
+function smaNullable(arr, period) {
+  const out = new Array(arr.length).fill(null);
+  if (!arr || !period) return out;
+  let sum = 0, cnt = 0;
+  for (let i = 0; i < arr.length; i++) {
+    if (arr[i] != null) { sum += arr[i]; cnt++; }
+    if (i >= period) {
+      const old = arr[i - period];
+      if (old != null) { sum -= old; cnt--; }
+    }
+    if (i >= period - 1 && cnt === period) out[i] = sum / period;
+  }
+  return out;
+}
+
 function renderChart() {
   const r = state.lastChart;
   const wrap = $('#chartWrap');
@@ -1931,8 +2175,8 @@ function renderChart() {
 
   /* нет данных */
   if (!r || !r.points || r.points.length < 2) {
-    const H0 = baseChartHeight();
-    wrap.style.height = H0 + 'px';
+    const H0 = baseChartHeight(0);
+    wrap.style.height = chartWrapFlexHeight() ? '' : H0 + 'px';
     const W = Math.max(320, wrap.clientWidth);
     const ctx = setupCanvas(canvas, W, H0);
     ctx.clearRect(0, 0, W, H0);
@@ -1943,6 +2187,8 @@ function renderChart() {
     ctx.fillText('Нет данных за выбранный период', W / 2, H0 / 2);
     state.chartGeom = null;
     hideTooltip();
+    const oh = $('#offViewHint');
+    if (oh) oh.hidden = true;
     return;
   }
 
@@ -1955,6 +2201,7 @@ function renderChart() {
     i1 = Math.min(full.length, Math.max(i0 + 15, state.view[1]));
   }
   const pts = full.slice(i0, i1);
+  updateOffViewHint(pts, full);
   const closesFull = full.map((p) => p[1]);
   const vols = pts.map((p) => (p.length > 2 ? p[2] : null));
   const closes = pts.map((p) => p[1]);
@@ -1971,12 +2218,12 @@ function renderChart() {
   const ema100F = emaOn ? calcEMA(closesFull, 100) : null;
   const ema200F = emaOn ? calcEMA(closesFull, 200) : null;
   const sma200F = smaOn ? calcSMA(closesFull, 200) : null;
-  const fbEma1F = fbmaOn ? calcEMA(closesFull, FBMA.emaFast) : null;
-  const fbEma2F = fbmaOn ? calcEMA(closesFull, FBMA.emaSlow) : null;
-  const fbSma1F = fbmaOn ? calcSMA(closesFull, FBMA.smaFast) : null;
-  const fbSma2F = fbmaOn ? calcSMA(closesFull, FBMA.smaSlow) : null;
+  const fbEmaF = fbmaOn ? FBMA.ema.map((p) => calcEMA(closesFull, p)) : null;
+  const fbSmaF = fbmaOn ? calcSMA(closesFull, FBMA.sma) : null;
   const atrF = fbmaOn ? calcATR(full, FBMA.atr) : null;
   const rsiF = ind.rsi ? calcRSI(closesFull, 14) : null;
+  /* жёлтая линия на RSI — его скользящая (MA 14, как в индикаторе RSI TradingView) */
+  const rsiMaF = rsiF ? smaNullable(rsiF, RSI_MA_PERIOD) : null;
   const macdF = ind.macd ? calcMACD(closesFull, 12, 26, 9) : null;
   const cut = (arr) => (arr ? arr.slice(i0, i1) : null);
   const ema20 = cut(ema20F);
@@ -1984,11 +2231,10 @@ function renderChart() {
   const ema100 = cut(ema100F);
   const ema200 = cut(ema200F);
   const sma200 = cut(sma200F);
-  const fbEma1 = cut(fbEma1F);
-  const fbEma2 = cut(fbEma2F);
-  const fbSma1 = cut(fbSma1F);
-  const fbSma2 = cut(fbSma2F);
+  const fbEmas = fbEmaF ? fbEmaF.map(cut) : null;
+  const fbSma = cut(fbSmaF);
   const rsi = cut(rsiF);
+  const rsiMa = cut(rsiMaF);
   /* дивергенции цены и RSI: цена идёт дальше, импульс — нет.
      Считаются по видимому окну, показываем не больше трёх последних. */
   const divergences = (rsi && pts.length > 20)
@@ -2002,13 +2248,16 @@ function renderChart() {
   /* раскладка панелей */
   const pad = { l: 62, r: 72, t: 16, b: 26 };
   const gap = 10;
-  const base = baseChartHeight();
   const paneDefs = [];
   if (showVol) paneDefs.push({ id: 'vol', h: 62 });
-  if (rsi) paneDefs.push({ id: 'rsi', h: 96 });
+  if (rsi) paneDefs.push({ id: 'rsi', h: 130 });
   if (macd) paneDefs.push({ id: 'macd', h: 82 });
-  const H = base + paneDefs.reduce((a, p) => a + p.h + gap, 0);
-  wrap.style.height = H + 'px';
+  const paneSum = paneDefs.reduce((a, p) => a + p.h + gap, 0);
+  /* в десктопной раскладке график занимает всю высоту правой колонки
+     (высоту меряем у flex-контейнера до отрисовки), в узкой — прежний clamp */
+  const base = baseChartHeight(paneSum);
+  const H = base + paneSum;
+  wrap.style.height = chartWrapFlexHeight() ? '' : H + 'px';
   const W = Math.max(320, wrap.clientWidth);
   const ctx = setupCanvas(canvas, W, H);
   ctx.clearRect(0, 0, W, H);
@@ -2040,15 +2289,47 @@ function renderChart() {
   if (ema100) maLines.push({ s: ema100, color: '#38bdf8', label: 'EMA 100' });
   if (ema200) maLines.push({ s: ema200, color: '#fb7185', label: 'EMA 200' });
   if (sma200) maLines.push({ s: sma200, color: '#e2e8f0', label: 'SMA 200', dash: [5, 4] });
-  if (fbEma1) maLines.push({ s: fbEma1, color: '#22d3ee', label: `EMA ${FBMA.emaFast}` });
-  if (fbEma2) maLines.push({ s: fbEma2, color: '#818cf8', label: `EMA ${FBMA.emaSlow}` });
-  if (fbSma1) maLines.push({ s: fbSma1, color: '#fbbf24', label: `SMA ${FBMA.smaFast}`, dash: [6, 4] });
-  if (fbSma2) maLines.push({ s: fbSma2, color: '#f472b6', label: `SMA ${FBMA.smaSlow}`, dash: [6, 4] });
+  if (fbEmas) {
+    fbEmas.forEach((s, i) => maLines.push({
+      s,
+      color: FBMA.colors[i % FBMA.colors.length],
+      label: `EMA ${FBMA.ema[i]}`,
+    }));
+  }
+  if (fbSma) maLines.push({ s: fbSma, color: FBMA.smaColor, label: `SMA ${FBMA.sma}`, dash: [6, 4] });
   /* в окне может не оказаться данных (например, EMA 200 при <200 барах) —
      такую линию не рисуем и не подписываем, чтобы не врать легендой */
   const drawnMa = maLines.filter((l) => l.s && l.s.some((v) => v != null));
   for (const l of drawnMa) {
     for (const v of l.s) if (v != null) { if (v < min) min = v; if (v > max) max = v; }
+  }
+  /* нарисованные линии и уровни участвуют в шкале цены: иначе объект,
+     нарисованный на другом таймфрейме, оказывается за пределами видимого
+     диапазона цен и молча обрезается клипом */
+  {
+    const DR0 = state.drawings || { lines: [], levels: [] };
+    const visFrom = pts[0][0];
+    const visTo = pts[pts.length - 1][0];
+    for (const L of DR0.lines) {
+      const lo = Math.min(L.t1, L.t2);
+      const hi = Math.max(L.t1, L.t2);
+      if (hi < visFrom || lo > visTo) continue; /* отрезок вне окна — его не видно */
+      if (L.t2 === L.t1) {
+        if (L.p1 < min) min = L.p1;
+        if (L.p1 > max) max = L.p1;
+        continue;
+      }
+      const priceAt = (t) => L.p1 + (L.p2 - L.p1) * ((t - L.t1) / (L.t2 - L.t1));
+      for (const t of [Math.max(lo, visFrom), Math.min(hi, visTo)]) {
+        const v = priceAt(t);
+        if (v < min) min = v;
+        if (v > max) max = v;
+      }
+    }
+    for (const lv of DR0.levels) {
+      if (lv.p < min) min = lv.p;
+      if (lv.p > max) max = lv.p;
+    }
   }
   const padY = (max - min) * 0.08 || Math.abs(max) * 0.001 || 1;
   min -= padY; max += padY;
@@ -2085,7 +2366,9 @@ function renderChart() {
 
   if (asCandles) {
     /* свечи: тело open-close, тень high-low */
-    const bodyW = Math.max(2, Math.min(12, (iw / pts.length) * 0.7));
+    /* минимум 1px (а не 2): на плотном графике (после «показать все линии»)
+       тонкие тела не сливаются в сплошную ленту */
+    const bodyW = Math.max(1, Math.min(12, (iw / pts.length) * 0.7));
     for (let i = 0; i < pts.length; i++) {
       const t = pts[i][0];
       const c = pts[i][1];
@@ -2161,9 +2444,10 @@ function renderChart() {
     }
     flush();
   }
-  if (fbmaOn) {
-    cloudFill(fbEma1, fbEma2);
-    cloudFill(fbSma1, fbSma2);
+  if (fbmaOn && fbEmas) {
+    /* облако только между быстрыми EMA 20 и 50; между долгими средними
+       заливки нет — она только засоряла график */
+    cloudFill(fbEmas[0], fbEmas[1]);
   }
 
   /* скользящие средние поверх цены + легенда (позиции по фактической ширине текста) */
@@ -2486,59 +2770,86 @@ function renderChart() {
   /* RSI */
   if (rsi) {
     const h = paneDefs.find((p) => p.id === 'rsi').h;
-    let lastRsi = null;
-    for (let i = rsi.length - 1; i >= 0; i--) if (rsi[i] != null) { lastRsi = rsi[i]; break; }
-    paneFrame(ctx, W, pad, paneY, lastRsi == null ? 'RSI 14' : `RSI 14 · ${lastRsi.toFixed(1)}`);
-    const top = paneY + 13;
-    const bottom = paneY + h - 13;
-    const Yr = (v) => top + (1 - v / 100) * (bottom - top);
+    paneFrame(ctx, W, pad, paneY, '');
+    const top = paneY + 16;
+    const bottom = paneY + h - 10;
 
-    /* уровни 50 / 70 / 30 — с подписями */
-    for (const [lvl, col, dash] of [
-      [70, 'rgba(239, 68, 68, 0.6)', [4, 4]],
-      [50, 'rgba(148, 163, 184, 0.35)', [2, 5]],
-      [30, 'rgba(34, 197, 94, 0.6)', [4, 4]],
-    ]) {
+    /* Шкала подстраивается под видимые значения (раньше была жёстко 0–100 —
+       при обычных 30–70 половина панели пустовала). Диапазон всегда включает
+       зоны 30/70, чтобы границы были видны. */
+    let dMin = Infinity, dMax = -Infinity;
+    for (let i = 0; i < rsi.length; i++) {
+      for (const arr of [rsi, rsiMa]) {
+        if (!arr) continue;
+        const v = arr[i];
+        if (v != null) { if (v < dMin) dMin = v; if (v > dMax) dMax = v; }
+      }
+    }
+    let lo = 0, hi = 100;
+    if (Number.isFinite(dMin)) {
+      const span = Math.max(4, dMax - dMin);
+      lo = Math.max(0, Math.min(dMin - span * 0.12, 28));
+      hi = Math.min(100, Math.max(dMax + span * 0.12, 72));
+    }
+    const Yr = (v) => top + (1 - (v - lo) / (hi - lo)) * (bottom - top);
+
+    /* зона 30–70 — лёгкая заливка, как в TradingView */
+    ctx.fillStyle = 'rgba(139, 92, 246, 0.09)';
+    ctx.fillRect(pad.l, Yr(70), iw, Yr(30) - Yr(70));
+
+    /* уровни 70 / 50 / 30 — тонкий пунктир */
+    for (const [lvl, alpha] of [[70, 0.55], [50, 0.3], [30, 0.55]]) {
       const y = Yr(lvl);
-      ctx.setLineDash(dash);
-      ctx.strokeStyle = col;
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = `rgba(148, 163, 184, ${alpha})`;
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(pad.l, y);
       ctx.lineTo(W - pad.r, y);
       ctx.stroke();
       ctx.setLineDash([]);
-      ctx.font = '9px system-ui, sans-serif';
-      ctx.textAlign = 'right';
-      ctx.textBaseline = 'middle';
-      ctx.fillStyle = col;
-      ctx.fillText(String(lvl), pad.l - 8, y);
     }
 
-    /* градиентная заливка под линией: пики и провалы читаются объёмом, а не одной ниткой */
-    const rsiGrad = ctx.createLinearGradient(0, top, 0, bottom);
-    rsiGrad.addColorStop(0, 'rgba(192, 132, 252, 0.16)');
-    rsiGrad.addColorStop(1, 'rgba(192, 132, 252, 0.01)');
-    ctx.beginPath();
-    let startedArea = false;
-    let lastX = null;
-    for (let i = 0; i < rsi.length; i++) {
-      const v = rsi[i];
-      if (v == null) continue;
-      const x = X(pts[i][0]);
-      if (!startedArea) { ctx.moveTo(x, bottom); startedArea = true; }
-      ctx.lineTo(x, Yr(v));
-      lastX = x;
-    }
-    if (startedArea) {
-      ctx.lineTo(lastX, bottom);
-      ctx.closePath();
-      ctx.fillStyle = rsiGrad;
-      ctx.fill();
+    /* подписи шкалы справа (как у TradingView) */
+    ctx.font = '9px system-ui, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    for (let lvl = 10; lvl <= 90; lvl += 10) {
+      if (lvl < lo || lvl > hi) continue;
+      const y = Yr(lvl);
+      if (y < top - 2 || y > bottom + 2) continue;
+      const strong = lvl === 70 || lvl === 50 || lvl === 30;
+      ctx.fillStyle = strong ? 'rgba(148, 163, 184, 0.85)' : 'rgba(148, 163, 184, 0.45)';
+      ctx.fillText(String(lvl), W - pad.r + 6, y);
     }
 
-    /* линия RSI — тонкая и аккуратная */
-    seriesLine(ctx, rsi, pts, X, Yr, '#c084fc', 1.6);
+    /* линии RSI (фиолетовая) и её MA 14 (жёлтая) — тонкие */
+    seriesLine(ctx, rsi, pts, X, Yr, '#a78bfa', 1.4);
+    if (rsiMa) seriesLine(ctx, rsiMa, pts, X, Yr, '#facc15', 1.2);
+
+    /* заголовок панели: RSI 14  <значение>  <MA> — цветом линий */
+    let lastRsi = null, lastMa = null;
+    for (let i = rsi.length - 1; i >= 0 && (lastRsi == null || lastMa == null); i--) {
+      if (lastRsi == null && rsi[i] != null) lastRsi = rsi[i];
+      if (lastMa == null && rsiMa && rsiMa[i] != null) lastMa = rsiMa[i];
+    }
+    ctx.font = '10px system-ui, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    let lx = pad.l + 6;
+    ctx.fillStyle = '#8a97ab';
+    ctx.fillText('RSI 14', lx, paneY + 4);
+    lx += ctx.measureText('RSI 14').width + 8;
+    if (lastRsi != null) {
+      ctx.fillStyle = '#c084fc';
+      const txt = lastRsi.toFixed(2);
+      ctx.fillText(txt, lx, paneY + 4);
+      lx += ctx.measureText(txt).width + 8;
+    }
+    if (lastMa != null) {
+      ctx.fillStyle = '#facc15';
+      ctx.fillText(lastMa.toFixed(2), lx, paneY + 4);
+    }
 
     /* дивергенции: пунктир по RSI + подпись, на ценовой панели — вторая половина */
     for (const d of divergences) {
@@ -2708,6 +3019,85 @@ function saveAlerts() {
   saveLS(LS_ALERTS, state.alerts);
 }
 
+/* ---------- Уведомления: браузер (Notification API) + SSE от сервера ---------- */
+
+/** Состояние разрешения браузерных уведомлений: granted/denied/default/unsupported. */
+function notificationPermissionState() {
+  if (typeof Notification === 'undefined') return 'unsupported';
+  return Notification.permission;
+}
+
+/** Показать системное уведомление средствами браузера (на Windows оно попадает
+ *  и в панель уведомлений ОС). Если разрешения нет — молча false. */
+function showSystemNotification(title, body, tag) {
+  if (notificationPermissionState() !== 'granted') return false;
+  try {
+    const n = new Notification(title, { body: body || '', tag: tag || undefined });
+    n.onclick = () => {
+      try { window.focus(); n.close(); } catch { /* ignore */ }
+    };
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function requestNotificationPermission() {
+  if (typeof Notification === 'undefined') return 'unsupported';
+  try { return await Notification.requestPermission(); } catch { return Notification.permission; }
+}
+
+/** Попросить сервер показать уведомление в нативных каналах (Windows toast).
+ *  channels по умолчанию — ['windows']; браузерную часть показывает сама вкладка. */
+function emitServerNotification(payload) {
+  try {
+    fetch('/api/notifications/emit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload || {}),
+    }).catch(() => { /* сервер недоступен — локальное уведомление уже показано */ });
+  } catch { /* ignore */ }
+}
+
+let notifyStream = null;
+
+function connectNotifyStream() {
+  if (typeof EventSource === 'undefined') return;
+  try {
+    if (notifyStream) notifyStream.close();
+    notifyStream = new EventSource('/api/notifications/stream');
+    notifyStream.addEventListener('notification', (e) => {
+      let ev;
+      try { ev = JSON.parse(e.data); } catch { return; }
+      onServerNotification(ev);
+    });
+  } catch {
+    notifyStream = null;
+  }
+}
+
+/** Уведомление от серверных сценариев (правила из data/notifications.json). */
+function onServerNotification(ev) {
+  if (!ev) return;
+  const line = `${ev.title}${ev.body ? ' — ' + ev.body : ''}`;
+  toast(line);
+  showSystemNotification(ev.title, ev.body, ev.tag);
+  if (ev.urgency === 'high' || ev.kind === 'test') beep();
+  if (typeof state.notifications !== 'undefined') {
+    state.notifications.push(ev);
+    if (state.notifications.length > 20) state.notifications.shift();
+  }
+}
+
+function initNotifications() {
+  connectNotifyStream();
+  /* EventSource сам переподключается, но при 404/старом сервере молча умирает —
+     раз в минуту проверяем и пересоздаём поток */
+  setInterval(() => {
+    if (!notifyStream || notifyStream.readyState === 2) connectNotifyStream();
+  }, 60000);
+}
+
 /* проверка порогов на каждом обновлении котировок */
 function checkAlerts() {
   let firedAny = false;
@@ -2722,7 +3112,17 @@ function checkAlerts() {
     a.priceAtFire = q.price;
     firedAny = true;
     state.alertsUnread += 1;
-    toast(`🔔 ${splitSymbol(a.symbol).display} ${res.how} ${numFull(a.level)} — сейчас ${priceFmt(q.price, q.currency)}`);
+    const nTitle = `🔔 ${splitSymbol(a.symbol).display} ${res.how} ${numFull(a.level)}`;
+    const nBody = `Сейчас ${priceFmt(q.price, q.currency)}`;
+    toast(`${nTitle} — ${nBody}`);
+    /* браузерное уведомление (на Windows попадает в панель уведомлений ОС) +
+       нативный тост Windows через сервер */
+    showSystemNotification(nTitle, nBody, `alert-${a.id}`);
+    emitServerNotification({
+      title: nTitle, body: nBody, tag: `alert-${a.id}`,
+      symbol: a.symbol, kind: 'price_alert', urgency: 'high',
+      channels: ['windows'],
+    });
   }
   if (firedAny) {
     saveAlerts();
@@ -2738,10 +3138,50 @@ function renderAlertsBadge() {
   b.textContent = state.alertsUnread > 99 ? '99+' : String(state.alertsUnread);
 }
 
+/** Блок «Уведомления на рабочий стол» в панели колокольчика:
+ *  статус разрешения браузера, кнопки «Разрешить» и «Проверить». */
+function renderNotificationBox(panel) {
+  const box = el('div', 'notif-box');
+  box.appendChild(el('div', 'notif-title', 'Уведомления на рабочий стол'));
+  const perm = notificationPermissionState();
+  const permText = perm === 'granted' ? 'браузер: разрешены'
+    : perm === 'denied' ? 'браузер: запрещены (настройки сайта)'
+      : perm === 'unsupported' ? 'браузер: API не поддерживается'
+        : 'браузер: не запрашивались';
+  box.appendChild(el('div', 'notif-status muted', `${permText} · Windows: через сервер`));
+  const row = el('div', 'notif-actions');
+  if (perm === 'default' || perm === 'denied') {
+    const allow = el('button', 'btn small', 'Разрешить в браузере');
+    allow.addEventListener('click', async () => {
+      await requestNotificationPermission();
+      renderAlertsPanel();
+    });
+    row.appendChild(allow);
+  }
+  const test = el('button', 'btn small', 'Проверить');
+  test.title = 'Тестовое уведомление: нативная плашка Windows + уведомление браузера';
+  test.addEventListener('click', async () => {
+    try {
+      const res = await fetch('/api/notifications/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+    } catch (err) {
+      toast('Не удалось отправить тест: ' + err.message);
+    }
+  });
+  row.appendChild(test);
+  box.appendChild(row);
+  panel.appendChild(box);
+}
+
 function renderAlertsPanel() {
   const panel = $('#alertsPanel');
   if (panel.hidden) return;
   panel.textContent = '';
+  renderNotificationBox(panel);
   if (!state.alerts.length) {
     panel.appendChild(el('div', 'alerts-empty',
       'Алертов нет. ПКМ по графику — быстрый алерт по цене, или кнопка 🔔 на карточке тикера.'));
@@ -3429,6 +3869,20 @@ function bindEvents() {
 
   $('#closeDetail').addEventListener('click', closeDetail);
 
+  /* подсказка «линий вне окна»: появляется, когда на тикере есть линии
+     старше видимого окна; клик расширяет окно до них */
+  {
+    const wrap = $('#chartWrap');
+    if (wrap) {
+      const hint = el('button', 'chart-hint');
+      hint.id = 'offViewHint';
+      hint.hidden = true;
+      hint.title = 'Есть нарисованные линии вне видимого окна — нажмите, чтобы показать их';
+      hint.addEventListener('click', (e) => { e.stopPropagation(); expandViewToDrawings(); });
+      wrap.appendChild(hint);
+    }
+  }
+
   const canvas = $('#detailChart');
   canvas.addEventListener('mousemove', (e) => {
     const g = state.chartGeom;
@@ -3772,6 +4226,24 @@ function bindEvents() {
     if (state.selected && state.lastChart) renderChart();
   });
 
+  /* правая колонка тянется за высотой окна: если контейнер графика поменял
+     размер (догрузились шрифты, открыли/закрыли «Разрез», потянули окно) —
+     канвас должен подстроиться под новую высоту */
+  if (typeof ResizeObserver === 'function') {
+    const wrap = $('#chartWrap');
+    if (wrap) {
+      let raf = 0;
+      new ResizeObserver(() => {
+        cancelAnimationFrame(raf);
+        raf = requestAnimationFrame(() => {
+          if (!state.selected || !state.lastChart) return;
+          const g = state.chartGeom;
+          if (!g || Math.abs(g.H - wrap.clientHeight) > 1) renderChart();
+        });
+      }).observe(wrap);
+    }
+  }
+
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       if (!$('#alertForm').hidden) closeAlertForm();
@@ -3833,6 +4305,7 @@ function init() {
   updateGroupModeUi();
   renderTableHead();
   bindEvents();
+  initNotifications();
   renderWatchlist();
   refreshNow(true); /* старт — обновляем всё, дальше таймер только активные группы */
   setInterval(tick, 1000);
