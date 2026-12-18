@@ -100,6 +100,30 @@ test('rsi_zone: вход в зону перекупленности/перепр
   assert.ok(ev2 && ev2.title.includes('перепроданность'));
 });
 
+test('previewRule: пробное событие на текущих данных и met', () => {
+  const r = { id: 'p', type: 'price_above', symbol: 'SBER', level: 100 };
+  const p1 = notify.previewRule(r, { price: 90 });
+  assert.equal(p1.met, false);
+  assert.ok(p1.title.includes('выше 100') && p1.body.includes('90'));
+  const p2 = notify.previewRule(r, { price: 105 });
+  assert.equal(p2.met, true);
+
+  const rsi = notify.previewRule({ id: 'r', type: 'rsi_zone', symbol: 'X', zone: 'oversold', level: 30, period: 14, range: '4h' }, { rsi: 25 });
+  assert.equal(rsi.met, true);
+  assert.ok(rsi.title.includes('перепроданность'));
+  const rsi2 = notify.previewRule({ id: 'r', type: 'rsi_zone', symbol: 'X', zone: 'overbought', level: 70 }, { rsi: 55 });
+  assert.equal(rsi2.met, false);
+
+  const sp = notify.previewRule({ id: 's', type: 'spike_pct', symbol: 'X', windowMin: 10, thresholdPct: 3 }, { price: 10 });
+  assert.equal(sp.met, null);
+  assert.ok(sp.title.includes('±3%'));
+
+  const mac = notify.previewRule({ id: 'm', type: 'ma_cross', symbol: 'X', fast: 50, slow: 200 }, { fast: 10, slow: 5 });
+  assert.equal(mac.met, null);
+  assert.ok(mac.title.includes('золотой крест'));
+  assert.equal(notify.previewRule({ id: 'x', type: 'price_above', symbol: 'S' }, {}), null);
+});
+
 test('price_cross_ma и ma_cross: пересечения средних', () => {
   const pma = { id: 'p', type: 'price_cross_ma', symbol: 'AAPL', ma: 'ema', period: 200 };
   const sp = {};

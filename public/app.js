@@ -280,6 +280,10 @@ const state = {
   alerts: [],           // алерты по цене: {id, symbol, level, dir, state, firedAt, priceAtFire}
   alertsUnread: 0,      // сработавшие, не просмотренные
   notifications: [],    // последние уведомления серверных сценариев (сессия)
+  serverRules: [],      // правила сценариев с сервера (data/notifications.json)
+  serverRulesRuntime: {}, // id правила -> { ts, view, met } последнего опроса
+  serverRulesSig: '',   // отпечаток для пропуска лишних перерисовок
+  serverRulesError: null,
   userGroups: null,     // пользовательские группы: [{id, name, auto, seed?}]
   assign: {},           // symbol -> id группы (нет записи = «Без группы»)
   logoColors: null,     // symbol -> цвет значка (выбирается кликом по логотипу)
@@ -3082,7 +3086,8 @@ function onServerNotification(ev) {
   const line = `${ev.title}${ev.body ? ' — ' + ev.body : ''}`;
   toast(line);
   showSystemNotification(ev.title, ev.body, ev.tag);
-  if (ev.urgency === 'high' || ev.kind === 'test') beep();
+  if (ev.source === 'rule-test') loadServerRules();
+  if (ev.urgency === 'high' || ev.kind === 'test' || ev.source === 'rule-test') beep();
   if (typeof state.notifications !== 'undefined') {
     state.notifications.push(ev);
     if (state.notifications.length > 20) state.notifications.shift();
@@ -3096,6 +3101,370 @@ function initNotifications() {
   setInterval(() => {
     if (!notifyStream || notifyStream.readyState === 2) connectNotifyStream();
   }, 60000);
+  /* пока панель уведомлений открыта — обновляем состояние сценариев */
+  setInterval(() => {
+    if (!$('#alertsPanel').hidden) loadServerRules();
+  }, 10000);
+  loadServerRules();
+}
+
+/* ---------- Сценарии уведомлений: редактор (серверный CRUD) ---------- */
+
+const RULE_TYPE_LABELS = {
+  price_above: 'цена выше уровня',
+  price_below: 'цена ниже уровня',
+  price_cross: 'пересечение уровня',
+  spike_pct: 'резкий скачок',
+  rsi_zone: 'RSI в зоне',
+  price_cross_ma: 'цена пересекла среднюю',
+  ma_cross: 'крест средних',
+};
+
+let editingRuleId = null;
+
+async function notifApi(path, method, body) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 30000);
+  try {
+    const r = await fetch(path, {
+      method: method || 'GET',
+      headers: body ? { 'Content-Type': 'application/json' } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+      signal: ctrl.signal,
+    });
+    let data = {};
+    try { data = await r.json(); } catch { /* ignore */ }
+    if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+    return data;
+  } finally { clearTimeout(t); }
+}
+
+async function loadServerRules() {
+  try {
+    const data = await notifApi('/api/notifications/rules');
+    const rules = Array.isArray(data.rules) ? data.rules : [];
+    const runtime = data.runtime && typeof data.runtime === 'object' ? data.runtime : {};
+    const sig = JSON.stringify(rules) + JSON.stringify(runtime);
+    state.serverRulesError = null;
+    if (sig === state.serverRulesSig) return;
+    state.serverRules = rules;
+    state.serverRulesRuntime = runtime;
+    state.serverRulesSig = sig;
+  } catch (err) {
+    state.serverRulesError = err.message || 'сервер не отвечает';
+    state.serverRulesSig = '';
+  }
+  if (!$('#alertsPanel').hidden) renderAlertsPanel();
+}
+
+/** Свежие правила с сервера перед изменением — чтобы не затереть чужую правку
+ *  и не сохранить устаревший список, если панель ещё не успела загрузиться. */
+async function fetchRulesFresh() {
+  const data = await notifApi('/api/notifications/rules');
+  state.serverRules = Array.isArray(data.rules) ? data.rules : [];
+  state.serverRulesRuntime = data.runtime && typeof data.runtime === 'object' ? data.runtime : {};
+  state.serverRulesError = null;
+  state.serverRulesSig = '';
+  return state.serverRules;
+}
+
+async function saveServerRules(rules) {
+  try {
+    const data = await notifApi('/api/notifications/rules', 'PUT', { rules });
+    state.serverRules = Array.isArray(data.rules) ? data.rules : [];
+    state.serverRulesRuntime = {};
+    state.serverRulesError = null;
+    state.serverRulesSig = '';
+    if (!$('#alertsPanel').hidden) renderAlertsPanel();
+    return true;
+  } catch (err) {
+    toast('Не удалось сохранить сценарии: ' + err.message);
+    return false;
+  }
+}
+
+async function testRule(rule) {
+  try {
+    const data = await notifApi('/api/notifications/rules/test', 'POST', { rule });
+    if (!data.ok) {
+      toast(data.error || 'Не удалось проверить сценарий');
+      return null;
+    }
+    return data;
+  } catch (err) {
+    toast('Проверка не удалась: ' + err.message);
+    return null;
+  }
+}
+
+function ruleDesc(rule) {
+  switch (rule.type) {
+    case 'price_above': return `выше ${numFull(rule.level)}`;
+    case 'price_below': return `ниже ${numFull(rule.level)}`;
+    case 'price_cross': return `пересечение ${numFull(rule.level)}`;
+    case 'spike_pct': return `±${numFull(rule.thresholdPct)}% за ${numFull(rule.windowMin)} мин`;
+    case 'rsi_zone': {
+      const os = rule.zone === 'oversold';
+      const lvl = rule.level != null ? Number(rule.level) : (os ? 30 : 70);
+      return `RSI(${rule.period || 14}) ${String(rule.range || '1y').toUpperCase()} ${os ? '≤' : '≥'} ${numFull(lvl)}`;
+    }
+    case 'price_cross_ma': return `пересечение ${String(rule.ma || 'ema').toUpperCase()} ${rule.period || 200}`;
+    case 'ma_cross': return `крест EMA ${rule.fast || 50}/${rule.slow || 200}`;
+    default: return RULE_TYPE_LABELS[rule.type] || rule.type;
+  }
+}
+
+function ruleRuntimeText(rule) {
+  if (rule.enabled === false) return 'выключен';
+  const rt = state.serverRulesRuntime[rule.id];
+  if (rt && rt.error) return 'нет данных — проверьте тикер и диапазон';
+  if (!rt || !rt.view) return 'ожидание данных…';
+  const v = rt.view;
+  let cur = '';
+  if (rule.type === 'price_above' || rule.type === 'price_below' || rule.type === 'price_cross' || rule.type === 'spike_pct') {
+    cur = `сейчас ${numFull(v.price)}`;
+  } else if (rule.type === 'rsi_zone') {
+    cur = `сейчас RSI ${numFull(v.rsi)}`;
+  } else if (rule.type === 'price_cross_ma') {
+    cur = `цена ${numFull(v.price)} · ${String(rule.ma || 'ema').toUpperCase()} ${numFull(v.ma)}`;
+  } else if (rule.type === 'ma_cross') {
+    cur = `EMA ${numFull(v.fast)} / ${numFull(v.slow)}`;
+  }
+  const metTxt = rt.met === true ? '✓ условие выполнено'
+    : rt.met === false ? '✗ пока не выполнено' : 'ждём перехода';
+  return cur ? `${cur} · ${metTxt}` : metTxt;
+}
+
+function renderServerRulesSection(panel) {
+  panel.appendChild(el('div', 'alerts-section-sep'));
+  const head = el('div', 'rules-head');
+  head.appendChild(el('div', 'rules-head-title', `Сценарии уведомлений${state.serverRules.length ? ' (' + state.serverRules.length + ')' : ''}`));
+  const add = el('button', 'btn small', '＋ Сценарий');
+  add.title = 'Добавить сценарий уведомления для тикера';
+  add.addEventListener('click', () => openRuleDialog(null));
+  head.appendChild(add);
+  const refresh = el('button', 'alert-x', '↻');
+  refresh.title = 'Обновить правила и текущее состояние';
+  refresh.addEventListener('click', () => loadServerRules());
+  head.appendChild(refresh);
+  panel.appendChild(head);
+
+  if (state.serverRulesError) {
+    panel.appendChild(el('div', 'rules-empty', 'Сценарии с сервера недоступны: ' + state.serverRulesError));
+    return;
+  }
+  if (!state.serverRules.length) {
+    panel.appendChild(el('div', 'rules-empty',
+      'Серверных сценариев пока нет. Нажмите «＋ Сценарий»: выберите тикер, условие и нажмите ▶, чтобы увидеть, как приходит уведомление.'));
+    return;
+  }
+  for (const rule of state.serverRules) {
+    const item = el('div', 'rule-item');
+    const top = el('div', 'rule-item-top');
+    const cb = el('input', 'rule-toggle');
+    cb.type = 'checkbox';
+    cb.checked = rule.enabled !== false;
+    cb.title = 'Включить/выключить сценарий';
+    cb.addEventListener('change', async () => {
+      try {
+        const base = await fetchRulesFresh();
+        const next = base.map((r) => (r.id === rule.id ? Object.assign({}, r, { enabled: cb.checked }) : r));
+        if (!(await saveServerRules(next))) cb.checked = !cb.checked;
+      } catch (err) {
+        cb.checked = !cb.checked;
+        toast('Не удалось обновить сценарий: ' + err.message);
+      }
+    });
+    top.appendChild(cb);
+    const name = el('span', 'rule-item-name', rule.name || splitSymbol(rule.symbol).display);
+    name.title = 'Редактировать сценарий';
+    name.addEventListener('click', () => openRuleDialog(rule));
+    top.appendChild(name);
+    const play = el('button', 'alert-x', '▶');
+    play.title = 'Проверить: отправить пробное уведомление на текущих данных (Windows + браузер)';
+    play.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      play.disabled = true;
+      const res = await testRule(rule);
+      play.disabled = false;
+      if (res && res.ok) {
+        const metTxt = res.met === true ? 'условие сейчас выполнено'
+          : res.met === false ? 'условие сейчас не выполнено'
+            : 'срабатывает на переходе';
+        toast(`Пробное уведомление: ${rule.name || splitSymbol(rule.symbol).display} (${metTxt})`);
+      }
+    });
+    top.appendChild(play);
+    const del = el('button', 'alert-x', '✕');
+    del.title = 'Удалить сценарий';
+    del.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      try {
+        const base = await fetchRulesFresh();
+        const next = base.filter((r) => r.id !== rule.id);
+        if (await saveServerRules(next)) {
+          if (editingRuleId === rule.id) closeRuleDialog();
+          toast('Сценарий удалён');
+        }
+      } catch (err) {
+        toast('Не удалось удалить сценарий: ' + err.message);
+      }
+    });
+    top.appendChild(del);
+    item.appendChild(top);
+    item.appendChild(el('div', 'rule-item-desc', `${splitSymbol(rule.symbol).display} · ${ruleDesc(rule)}`));
+    const live = el('div', 'rule-item-live', ruleRuntimeText(rule));
+    const rt = state.serverRulesRuntime[rule.id];
+    if (rule.enabled !== false && rt && rt.met === true) live.classList.add('ok');
+    else if (rule.enabled === false) live.classList.add('off');
+    item.appendChild(live);
+    panel.appendChild(item);
+  }
+}
+
+function updateRuleFormVisibility() {
+  const type = $('#ruleType').value;
+  for (const f of document.querySelectorAll('#ruleDialog [data-for]')) {
+    const types = f.getAttribute('data-for').split(/\s+/);
+    f.hidden = !types.includes(type);
+  }
+}
+
+function showRuleError(msg) {
+  const box = $('#ruleError');
+  box.textContent = msg || '';
+  box.hidden = !msg;
+}
+
+function openRuleDialog(rule) {
+  editingRuleId = rule ? rule.id : null;
+  $('#ruleDialogTitle').textContent = rule ? 'Редактировать сценарий уведомления' : 'Новый сценарий уведомления';
+  const list = $('#ruleSymbolList');
+  list.textContent = '';
+  const syms = new Set();
+  if (state.selected) syms.add(state.selected);
+  if (Array.isArray(state.symbols)) for (const s of state.symbols) syms.add(s);
+  for (const s of syms) {
+    const opt = document.createElement('option');
+    opt.value = s;
+    list.appendChild(opt);
+  }
+  $('#ruleSymbol').value = rule ? rule.symbol : (state.selected || (state.symbols && state.symbols[0]) || '');
+  $('#ruleName').value = rule && rule.name ? rule.name : '';
+  $('#ruleType').value = rule ? rule.type : 'price_above';
+  $('#ruleLevel').value = rule && rule.level != null ? rule.level : '';
+  $('#ruleWindowMin').value = rule && rule.windowMin != null ? rule.windowMin : 15;
+  $('#ruleThresholdPct').value = rule && rule.thresholdPct != null ? rule.thresholdPct : 2;
+  $('#ruleZone').value = rule && rule.zone === 'overbought' ? 'overbought' : 'oversold';
+  $('#ruleRsiLevel').value = rule && rule.type === 'rsi_zone' && rule.level != null
+    ? rule.level : ($('#ruleZone').value === 'oversold' ? 30 : 70);
+  $('#ruleRsiPeriod').value = rule && rule.period != null && rule.type === 'rsi_zone' ? rule.period : 14;
+  const rangeSel = $('#ruleRange');
+  const rangeVal = rule && rule.range ? String(rule.range).toLowerCase() : '1y';
+  rangeSel.value = [...rangeSel.options].some((o) => o.value === rangeVal) ? rangeVal : '1y';
+  $('#ruleMa').value = rule && String(rule.ma || '').toLowerCase() === 'sma' ? 'sma' : 'ema';
+  $('#ruleMaPeriod').value = rule && rule.type === 'price_cross_ma' && rule.period != null ? rule.period : 200;
+  $('#ruleFast').value = rule && rule.fast != null ? rule.fast : 50;
+  $('#ruleSlow').value = rule && rule.slow != null ? rule.slow : 200;
+  $('#ruleCooldown').value = rule && rule.cooldownMin != null ? rule.cooldownMin : 30;
+  $('#ruleEnabled').checked = rule ? rule.enabled !== false : true;
+  $('#ruleDeleteBtn').hidden = !rule;
+  showRuleError('');
+  updateRuleFormVisibility();
+  $('#ruleDialog').hidden = false;
+  setTimeout(() => { try { $('#ruleSymbol').focus(); } catch { /* ignore */ } }, 0);
+}
+
+function closeRuleDialog() {
+  $('#ruleDialog').hidden = true;
+  editingRuleId = null;
+}
+
+function readRuleForm() {
+  const sym = $('#ruleSymbol').value.trim().toUpperCase();
+  if (!sym) throw new Error('Укажите тикер (например, MOEX:SBER или AAPL)');
+  const type = $('#ruleType').value;
+  const numOf = (sel, label) => {
+    const raw = String($(sel).value).trim().replace(',', '.');
+    const v = raw === '' ? NaN : Number(raw);
+    if (!Number.isFinite(v)) throw new Error(`Поле «${label}» должно быть числом`);
+    return v;
+  };
+  const rule = {
+    id: editingRuleId || `${type}-${sym}-${Date.now().toString(36)}`,
+    type,
+    symbol: sym,
+    enabled: $('#ruleEnabled').checked,
+    cooldownMin: Math.max(0, numOf('#ruleCooldown', 'Пауза между срабатываниями')),
+  };
+  const nm = $('#ruleName').value.trim();
+  if (nm) rule.name = nm;
+
+  if (type === 'price_above' || type === 'price_below' || type === 'price_cross') {
+    rule.level = numOf('#ruleLevel', 'Уровень цены');
+  } else if (type === 'spike_pct') {
+    rule.windowMin = numOf('#ruleWindowMin', 'Окно, минут');
+    rule.thresholdPct = Math.abs(numOf('#ruleThresholdPct', 'Порог скачка, %'));
+    if (rule.windowMin <= 0) throw new Error('Окно должно быть больше 0 минут');
+    if (rule.thresholdPct <= 0) throw new Error('Порог скачка должен быть больше 0%');
+  } else if (type === 'rsi_zone') {
+    rule.zone = $('#ruleZone').value === 'overbought' ? 'overbought' : 'oversold';
+    rule.level = numOf('#ruleRsiLevel', 'Уровень зоны');
+    rule.period = numOf('#ruleRsiPeriod', 'Период RSI');
+    rule.range = $('#ruleRange').value;
+    if (rule.period < 2) throw new Error('Период RSI должен быть ≥ 2');
+  } else if (type === 'price_cross_ma') {
+    rule.ma = $('#ruleMa').value === 'sma' ? 'sma' : 'ema';
+    rule.period = numOf('#ruleMaPeriod', 'Период средней');
+    rule.range = $('#ruleRange').value;
+    if (rule.period < 2) throw new Error('Период средней должен быть ≥ 2');
+  } else if (type === 'ma_cross') {
+    rule.fast = numOf('#ruleFast', 'Быстрая EMA');
+    rule.slow = numOf('#ruleSlow', 'Медленная EMA');
+    rule.range = $('#ruleRange').value;
+    if (rule.fast < 2 || rule.slow < 2) throw new Error('Периоды EMA должны быть ≥ 2');
+    if (rule.fast === rule.slow) throw new Error('Периоды быстрой и медленной EMA должны различаться');
+  } else {
+    throw new Error('Неизвестный тип сценария');
+  }
+  return rule;
+}
+
+async function submitRuleDialog(andTest) {
+  let rule;
+  try { rule = readRuleForm(); } catch (err) { showRuleError(err.message); return; }
+  showRuleError('');
+  const btns = ['#ruleSaveBtn', '#ruleSaveTestBtn'].map((s) => $(s));
+  for (const b of btns) b.disabled = true;
+  try {
+    let base;
+    try {
+      base = await fetchRulesFresh();
+    } catch (err) {
+      showRuleError('Сервер правил недоступен: ' + err.message);
+      return;
+    }
+    const exists = editingRuleId && base.some((r) => r.id === editingRuleId);
+    const next = exists
+      ? base.map((r) => (r.id === editingRuleId ? rule : r))
+      : base.concat([rule]);
+    const ok = await saveServerRules(next);
+    if (!ok) return;
+    const saved = state.serverRules.find((r) => r.id === rule.id) || rule;
+    closeRuleDialog();
+    toast('Сценарий сохранён');
+    if (andTest) {
+      const res = await testRule(saved);
+      if (res && res.ok) {
+        const metTxt = res.met === true ? 'условие сейчас выполнено'
+          : res.met === false ? 'условие сейчас не выполнено'
+            : 'срабатывает на переходе';
+        toast(`Пробное уведомление: ${saved.name || splitSymbol(saved.symbol).display} (${metTxt})`);
+      }
+    }
+  } finally {
+    for (const b of btns) b.disabled = false;
+  }
 }
 
 /* проверка порогов на каждом обновлении котировок */
@@ -3182,6 +3551,7 @@ function renderAlertsPanel() {
   if (panel.hidden) return;
   panel.textContent = '';
   renderNotificationBox(panel);
+  renderServerRulesSection(panel);
   if (!state.alerts.length) {
     panel.appendChild(el('div', 'alerts-empty',
       'Алертов нет. ПКМ по графику — быстрый алерт по цене, или кнопка 🔔 на карточке тикера.'));
@@ -3245,6 +3615,7 @@ function toggleAlertsPanel(show) {
   }
   panel.hidden = !show;
   renderAlertsPanel();
+  if (show) loadServerRules();
 }
 
 /* форма создания алерта (ПКМ по графику подставляет цену под курсором) */
@@ -3851,10 +4222,33 @@ function bindEvents() {
   $('#alertFormPrice').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') submitAlertForm();
   });
+  $('#ruleType').addEventListener('change', updateRuleFormVisibility);
+  $('#ruleZone').addEventListener('change', () => {
+    $('#ruleRsiLevel').value = $('#ruleZone').value === 'oversold' ? 30 : 70;
+  });
+  $('#ruleSaveBtn').addEventListener('click', () => submitRuleDialog(false));
+  $('#ruleSaveTestBtn').addEventListener('click', () => submitRuleDialog(true));
+  $('#ruleCancelBtn').addEventListener('click', closeRuleDialog);
+  $('#ruleDeleteBtn').addEventListener('click', async () => {
+    if (!editingRuleId) return;
+    try {
+      const base = await fetchRulesFresh();
+      const next = base.filter((r) => r.id !== editingRuleId);
+      if (await saveServerRules(next)) {
+        closeRuleDialog();
+        toast('Сценарий удалён');
+      }
+    } catch (err) {
+      showRuleError('Не удалось удалить: ' + err.message);
+    }
+  });
+  $('#ruleDialog').addEventListener('mousedown', (e) => {
+    if (e.target === $('#ruleDialog')) closeRuleDialog();
+  });
   document.addEventListener('click', (e) => {
     if (e.target && e.target.closest) {
       if (!e.target.closest('.cols-wrap')) toggleColsPanel(false);
-      if (!e.target.closest('.alerts-wrap')) toggleAlertsPanel(false);
+      if (!e.target.closest('.alerts-wrap') && !e.target.closest('#ruleDialog')) toggleAlertsPanel(false);
       if (!e.target.closest('.groups-wrap')) toggleGroupsPanel(false);
       if (!e.target.closest('#alertForm')) closeAlertForm();
       if (!e.target.closest('.logo-palette') && !e.target.closest('.logo')) closeLogoPalette();
@@ -4247,6 +4641,7 @@ function bindEvents() {
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       if (!$('#alertForm').hidden) closeAlertForm();
+      if (!$('#ruleDialog').hidden) closeRuleDialog();
       else if (state.drawTool) setDrawTool(null);
       else if (!$('#suggestList').hidden) hideSuggest();
       else if (!$('#detailPanel').hidden) closeDetail();

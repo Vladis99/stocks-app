@@ -2001,23 +2001,53 @@ function readJsonBody(req, limit) {
 /* ---- Сценарии из data/notifications.json ---- */
 
 const NOTIFY_DEFAULT_FILE = path.join(__dirname, '..', 'data', 'notifications.json');
-let notifyRulesCache = { mtime: 0, rules: [] };
+let notifyRulesCache = { mtime: 0, rules: [], pollSec: 15 };
 const notifyRuleState = new Map(); /* rule.id -> состояние сценария */
+const notifyRuleRuntime = new Map(); /* rule.id -> { ts, view, met } последнего опроса */
+
+function notifyRulesFile() {
+  return process.env.NOTIFICATIONS_FILE || NOTIFY_DEFAULT_FILE;
+}
 
 function loadNotifyRules() {
-  const file = process.env.NOTIFICATIONS_FILE || NOTIFY_DEFAULT_FILE;
+  const file = notifyRulesFile();
   let st;
   try { st = fs.statSync(file); } catch { return notifyRulesCache.rules; }
   if (st.mtimeMs === notifyRulesCache.mtime) return notifyRulesCache.rules;
   try {
     const cfg = notify.normalizeConfig(JSON.parse(fs.readFileSync(file, 'utf8')));
-    notifyRulesCache = { mtime: st.mtimeMs, rules: cfg.rules };
+    notifyRulesCache = { mtime: st.mtimeMs, rules: cfg.rules, pollSec: cfg.pollSec };
+    pruneNotifyRuleMaps(cfg.rules);
     log(`Правила уведомлений: ${cfg.rules.length} (${file})`);
   } catch (err) {
     log('Правила уведомлений не прочитаны: ' + err.message);
-    notifyRulesCache = { mtime: st.mtimeMs, rules: [] };
+    notifyRulesCache = { mtime: st.mtimeMs, rules: [], pollSec: 15 };
   }
   return notifyRulesCache.rules;
+}
+
+function pruneNotifyRuleMaps(rules) {
+  const ids = new Set(rules.map((r) => r.id));
+  for (const id of notifyRuleState.keys()) if (!ids.has(id)) notifyRuleState.delete(id);
+  for (const id of notifyRuleRuntime.keys()) if (!ids.has(id)) notifyRuleRuntime.delete(id);
+}
+
+/** Сохранить правила из интерфейса в data/notifications.json. */
+function saveNotifyRules(rawRules) {
+  const file = notifyRulesFile();
+  const cfg = notify.normalizeConfig({ pollSec: notifyRulesCache.pollSec, rules: rawRules });
+  const text = JSON.stringify({ pollSec: cfg.pollSec, rules: cfg.rules }, null, 2) + '\n';
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, text, 'utf8');
+  let mtime = Date.now();
+  try { mtime = fs.statSync(file).mtimeMs; } catch { /* ignore */ }
+  notifyRulesCache = { mtime, rules: cfg.rules, pollSec: cfg.pollSec };
+  pruneNotifyRuleMaps(cfg.rules);
+  /* правка правила сбрасывает его edge-состояние — следующее наблюдение снова взведёт сценарий */
+  notifyRuleState.clear();
+  notifyRuleRuntime.clear();
+  log(`Правила уведомлений сохранены: ${cfg.rules.length} (${file})`);
+  return cfg.rules;
 }
 
 /** Данные для одного шага правила. */
@@ -2073,7 +2103,12 @@ async function notifyTick() {
     for (const rule of rules) {
       try {
         const view = await ruleView(rule, now);
-        if (!view) continue;
+        if (!view) {
+          notifyRuleRuntime.set(rule.id, { ts: now, view: null, met: null, error: 'данные недоступны' });
+          continue;
+        }
+        const pv = notify.previewRule(rule, view);
+        notifyRuleRuntime.set(rule.id, { ts: now, view, met: pv ? pv.met : null });
         let st = notifyRuleState.get(rule.id);
         if (!st) { st = {}; notifyRuleState.set(rule.id, st); }
         const raw = notify.evaluateRule(rule, view, st, now);
@@ -2194,6 +2229,56 @@ async function handleApi(u, req, res) {
 
   if (u.pathname === '/api/notifications/history') {
     return sendJSON(res, 200, { events: notificationHistory.slice(-50) });
+  }
+
+  if (u.pathname === '/api/notifications/rules' && req.method === 'GET') {
+    const rules = loadNotifyRules();
+    const runtime = {};
+    for (const [id, info] of notifyRuleRuntime.entries()) runtime[id] = info;
+    return sendJSON(res, 200, { ok: true, rules, runtime, pollSec: notifyRulesCache.pollSec });
+  }
+
+  if (u.pathname === '/api/notifications/rules' && req.method === 'PUT') {
+    const body = await readJsonBody(req).catch(() => null);
+    if (!body || !Array.isArray(body.rules)) {
+      return sendJSON(res, 400, { error: 'Ожидается JSON { rules: [...] }' });
+    }
+    try {
+      const rules = saveNotifyRules(body.rules);
+      /* сразу обновить runtime/состояние в фоне, не дожидаясь 15-секундного тика */
+      setTimeout(() => { notifyTick(); }, 50);
+      return sendJSON(res, 200, { ok: true, rules });
+    } catch (err) {
+      return sendJSON(res, 500, { error: 'Не удалось сохранить правила: ' + err.message });
+    }
+  }
+
+  if (u.pathname === '/api/notifications/rules/test' && req.method === 'POST') {
+    const body = await readJsonBody(req).catch(() => null);
+    if (!body || typeof body.rule !== 'object') {
+      return sendJSON(res, 400, { error: 'Ожидается JSON { rule: {...} }' });
+    }
+    const rule = notify.normalizeRule(body.rule, 0);
+    if (!rule) return sendJSON(res, 400, { error: 'Некорректное правило: проверьте тип и тикер' });
+    let view;
+    try { view = await ruleView(rule, Date.now()); } catch (err) { view = null; }
+    if (!view) {
+      return sendJSON(res, 200, {
+        ok: false, error: `Нет данных для проверки: ${rule.symbol} (${rule.type}) — тикер или история недоступны`,
+      });
+    }
+    const pv = notify.previewRule(rule, view);
+    if (!pv) {
+      return sendJSON(res, 200, {
+        ok: false, error: `Не удалось посчитать условие ${rule.type} для ${rule.symbol} — проверьте параметры (период/диапазон)`,
+      });
+    }
+    const ev = notify.makeEvent(Object.assign({}, pv, {
+      source: 'rule-test',
+      data: Object.assign({ ruleId: rule.id, preview: true, met: pv.met }, pv.data || {}),
+    }));
+    dispatchNotification(ev);
+    return sendJSON(res, 200, { ok: true, met: pv.met, view, event: ev });
   }
 
   if (u.pathname === '/api/notifications/test' && req.method === 'POST') {

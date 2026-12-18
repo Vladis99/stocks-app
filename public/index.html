@@ -132,6 +132,93 @@
   <div class="alert-form-note muted">Проверяется при каждом обновлении котировок, пока открыта страница</div>
 </div>
 
+<div id="ruleDialog" class="rule-dialog-backdrop" hidden>
+  <div class="rule-dialog" role="dialog" aria-modal="true" aria-labelledby="ruleDialogTitle">
+    <div class="rule-dialog-title" id="ruleDialogTitle">Сценарий уведомления</div>
+    <div class="rule-form-grid">
+      <label class="rule-field">Тикер
+        <input id="ruleSymbol" list="ruleSymbolList" placeholder="AAPL, MOEX:SBER, BR1!…" autocomplete="off" spellcheck="false">
+        <datalist id="ruleSymbolList"></datalist>
+      </label>
+      <label class="rule-field">Название (необязательно)
+        <input id="ruleName" placeholder="например, Сбер — пробой" autocomplete="off">
+      </label>
+      <label class="rule-field rule-span2">Сценарий
+        <select id="ruleType">
+          <option value="price_above">Цена выше уровня</option>
+          <option value="price_below">Цена ниже уровня</option>
+          <option value="price_cross">Пересечение уровня (в любую сторону)</option>
+          <option value="spike_pct">Резкий скачок за N минут</option>
+          <option value="rsi_zone">RSI в зоне (перепроданность / перекупленность)</option>
+          <option value="price_cross_ma">Цена пересекла среднюю (EMA/SMA)</option>
+          <option value="ma_cross">Крест средних (EMA 50/200)</option>
+        </select>
+      </label>
+      <label class="rule-field" data-for="price_above price_below price_cross">Уровень цены
+        <input id="ruleLevel" type="number" step="any" placeholder="280">
+      </label>
+      <label class="rule-field" data-for="spike_pct">Окно, минут
+        <input id="ruleWindowMin" type="number" step="1" min="1" value="15">
+      </label>
+      <label class="rule-field" data-for="spike_pct">Порог скачка, %
+        <input id="ruleThresholdPct" type="number" step="any" min="0" value="2">
+      </label>
+      <label class="rule-field" data-for="rsi_zone">Зона RSI
+        <select id="ruleZone">
+          <option value="oversold">перепроданность (≤ уровня)</option>
+          <option value="overbought">перекупленность (≥ уровня)</option>
+        </select>
+      </label>
+      <label class="rule-field" data-for="rsi_zone">Уровень зоны (30/70 по умолчанию)
+        <input id="ruleRsiLevel" type="number" step="any" value="30">
+      </label>
+      <label class="rule-field" data-for="rsi_zone">Период RSI
+        <input id="ruleRsiPeriod" type="number" step="1" min="2" value="14">
+      </label>
+      <label class="rule-field" data-for="rsi_zone price_cross_ma ma_cross">Таймфрейм / диапазон
+        <select id="ruleRange">
+          <option value="4h">4Ч</option>
+          <option value="1d">1Д</option>
+          <option value="1w">1Нед</option>
+          <option value="1mo">1Мес</option>
+          <option value="6mo">6Мес</option>
+          <option value="1y" selected>1Год</option>
+        </select>
+      </label>
+      <label class="rule-field" data-for="price_cross_ma">Средняя
+        <select id="ruleMa">
+          <option value="ema">EMA</option>
+          <option value="sma">SMA</option>
+        </select>
+      </label>
+      <label class="rule-field" data-for="price_cross_ma">Период средней
+        <input id="ruleMaPeriod" type="number" step="1" min="2" value="200">
+      </label>
+      <label class="rule-field" data-for="ma_cross">Быстрая EMA
+        <input id="ruleFast" type="number" step="1" min="2" value="50">
+      </label>
+      <label class="rule-field" data-for="ma_cross">Медленная EMA
+        <input id="ruleSlow" type="number" step="1" min="2" value="200">
+      </label>
+      <label class="rule-field">Пауза между срабатываниями, мин
+        <input id="ruleCooldown" type="number" step="1" min="0" value="30">
+      </label>
+      <label class="rule-check"><input id="ruleEnabled" type="checkbox" checked> включён</label>
+    </div>
+    <div id="ruleError" class="rule-error" hidden></div>
+    <div class="rule-dialog-actions">
+      <button id="ruleSaveBtn" class="btn">Сохранить</button>
+      <button id="ruleSaveTestBtn" class="btn">Сохранить и проверить</button>
+      <button id="ruleDeleteBtn" class="btn danger">Удалить</button>
+      <button id="ruleCancelBtn" class="btn">Отмена</button>
+    </div>
+    <div class="rule-dialog-note muted">Сценарии считаются на сервере и проверяются каждые 15 секунд.
+      Первое наблюдение только запоминает состояние — уведомление приходит на переходе
+      (цена пересекла уровень, вход в зону). «Проверить» отправляет пробное уведомление
+      на текущих данных во все каналы (Windows + браузер).</div>
+  </div>
+</div>
+
 <div id="toasts"></div>
 
 <script src="lib/indicators.js"></script>
