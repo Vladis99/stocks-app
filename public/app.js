@@ -279,6 +279,7 @@ const state = {
   cutOpen: false,       // открыт ли авторазрез
   alerts: [],           // алерты по цене: {id, symbol, level, dir, state, firedAt, priceAtFire}
   alertsUnread: 0,      // сработавшие, не просмотренные
+  notifications: [],    // последние уведомления серверных сценариев (сессия)
   userGroups: null,     // пользовательские группы: [{id, name, auto, seed?}]
   assign: {},           // symbol -> id группы (нет записи = «Без группы»)
   logoColors: null,     // symbol -> цвет значка (выбирается кликом по логотипу)
@@ -3018,6 +3019,85 @@ function saveAlerts() {
   saveLS(LS_ALERTS, state.alerts);
 }
 
+/* ---------- Уведомления: браузер (Notification API) + SSE от сервера ---------- */
+
+/** Состояние разрешения браузерных уведомлений: granted/denied/default/unsupported. */
+function notificationPermissionState() {
+  if (typeof Notification === 'undefined') return 'unsupported';
+  return Notification.permission;
+}
+
+/** Показать системное уведомление средствами браузера (на Windows оно попадает
+ *  и в панель уведомлений ОС). Если разрешения нет — молча false. */
+function showSystemNotification(title, body, tag) {
+  if (notificationPermissionState() !== 'granted') return false;
+  try {
+    const n = new Notification(title, { body: body || '', tag: tag || undefined });
+    n.onclick = () => {
+      try { window.focus(); n.close(); } catch { /* ignore */ }
+    };
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function requestNotificationPermission() {
+  if (typeof Notification === 'undefined') return 'unsupported';
+  try { return await Notification.requestPermission(); } catch { return Notification.permission; }
+}
+
+/** Попросить сервер показать уведомление в нативных каналах (Windows toast).
+ *  channels по умолчанию — ['windows']; браузерную часть показывает сама вкладка. */
+function emitServerNotification(payload) {
+  try {
+    fetch('/api/notifications/emit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload || {}),
+    }).catch(() => { /* сервер недоступен — локальное уведомление уже показано */ });
+  } catch { /* ignore */ }
+}
+
+let notifyStream = null;
+
+function connectNotifyStream() {
+  if (typeof EventSource === 'undefined') return;
+  try {
+    if (notifyStream) notifyStream.close();
+    notifyStream = new EventSource('/api/notifications/stream');
+    notifyStream.addEventListener('notification', (e) => {
+      let ev;
+      try { ev = JSON.parse(e.data); } catch { return; }
+      onServerNotification(ev);
+    });
+  } catch {
+    notifyStream = null;
+  }
+}
+
+/** Уведомление от серверных сценариев (правила из data/notifications.json). */
+function onServerNotification(ev) {
+  if (!ev) return;
+  const line = `${ev.title}${ev.body ? ' — ' + ev.body : ''}`;
+  toast(line);
+  showSystemNotification(ev.title, ev.body, ev.tag);
+  if (ev.urgency === 'high' || ev.kind === 'test') beep();
+  if (typeof state.notifications !== 'undefined') {
+    state.notifications.push(ev);
+    if (state.notifications.length > 20) state.notifications.shift();
+  }
+}
+
+function initNotifications() {
+  connectNotifyStream();
+  /* EventSource сам переподключается, но при 404/старом сервере молча умирает —
+     раз в минуту проверяем и пересоздаём поток */
+  setInterval(() => {
+    if (!notifyStream || notifyStream.readyState === 2) connectNotifyStream();
+  }, 60000);
+}
+
 /* проверка порогов на каждом обновлении котировок */
 function checkAlerts() {
   let firedAny = false;
@@ -3032,7 +3112,17 @@ function checkAlerts() {
     a.priceAtFire = q.price;
     firedAny = true;
     state.alertsUnread += 1;
-    toast(`🔔 ${splitSymbol(a.symbol).display} ${res.how} ${numFull(a.level)} — сейчас ${priceFmt(q.price, q.currency)}`);
+    const nTitle = `🔔 ${splitSymbol(a.symbol).display} ${res.how} ${numFull(a.level)}`;
+    const nBody = `Сейчас ${priceFmt(q.price, q.currency)}`;
+    toast(`${nTitle} — ${nBody}`);
+    /* браузерное уведомление (на Windows попадает в панель уведомлений ОС) +
+       нативный тост Windows через сервер */
+    showSystemNotification(nTitle, nBody, `alert-${a.id}`);
+    emitServerNotification({
+      title: nTitle, body: nBody, tag: `alert-${a.id}`,
+      symbol: a.symbol, kind: 'price_alert', urgency: 'high',
+      channels: ['windows'],
+    });
   }
   if (firedAny) {
     saveAlerts();
@@ -3048,10 +3138,50 @@ function renderAlertsBadge() {
   b.textContent = state.alertsUnread > 99 ? '99+' : String(state.alertsUnread);
 }
 
+/** Блок «Уведомления на рабочий стол» в панели колокольчика:
+ *  статус разрешения браузера, кнопки «Разрешить» и «Проверить». */
+function renderNotificationBox(panel) {
+  const box = el('div', 'notif-box');
+  box.appendChild(el('div', 'notif-title', 'Уведомления на рабочий стол'));
+  const perm = notificationPermissionState();
+  const permText = perm === 'granted' ? 'браузер: разрешены'
+    : perm === 'denied' ? 'браузер: запрещены (настройки сайта)'
+      : perm === 'unsupported' ? 'браузер: API не поддерживается'
+        : 'браузер: не запрашивались';
+  box.appendChild(el('div', 'notif-status muted', `${permText} · Windows: через сервер`));
+  const row = el('div', 'notif-actions');
+  if (perm === 'default' || perm === 'denied') {
+    const allow = el('button', 'btn small', 'Разрешить в браузере');
+    allow.addEventListener('click', async () => {
+      await requestNotificationPermission();
+      renderAlertsPanel();
+    });
+    row.appendChild(allow);
+  }
+  const test = el('button', 'btn small', 'Проверить');
+  test.title = 'Тестовое уведомление: нативная плашка Windows + уведомление браузера';
+  test.addEventListener('click', async () => {
+    try {
+      const res = await fetch('/api/notifications/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+    } catch (err) {
+      toast('Не удалось отправить тест: ' + err.message);
+    }
+  });
+  row.appendChild(test);
+  box.appendChild(row);
+  panel.appendChild(box);
+}
+
 function renderAlertsPanel() {
   const panel = $('#alertsPanel');
   if (panel.hidden) return;
   panel.textContent = '';
+  renderNotificationBox(panel);
   if (!state.alerts.length) {
     panel.appendChild(el('div', 'alerts-empty',
       'Алертов нет. ПКМ по графику — быстрый алерт по цене, или кнопка 🔔 на карточке тикера.'));
@@ -4175,6 +4305,7 @@ function init() {
   updateGroupModeUi();
   renderTableHead();
   bindEvents();
+  initNotifications();
   renderWatchlist();
   refreshNow(true); /* старт — обновляем всё, дальше таймер только активные группы */
   setInterval(tick, 1000);

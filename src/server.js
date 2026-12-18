@@ -31,6 +31,9 @@ const http = require('http');
 const https = require('https');
 const fs = require('fs');
 const path = require('path');
+const { spawn } = require('child_process');
+const notify = require('./notify');
+const { calcEMA, calcSMA, calcRSI } = require('../public/lib/indicators.js');
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '127.0.0.1';
@@ -1914,7 +1917,188 @@ async function orderBookFor(raw) {
   return data;
 }
 
-async function handleApi(u, res) {
+/* ================================================================
+ *  Уведомления
+ *
+ *  Архитектура: сценарий (правило из data/notifications.json либо
+ *  событие от клиента) → событие notify.makeEvent → каналы доставки:
+ *    • windows — нативная тост-плашка Windows (Action Center) через
+ *      powershell + WinRT (scripts/win-toast.ps1);
+ *    • browser — SSE-поток /api/notifications/stream: вкладки браузера
+ *      показывают Notification API + всплывашку в интерфейсе.
+ *  Каналы независимы: SSE — это же и прообраз будущего Android-канала
+ *  (push-шлюз на сервере просто добавит ещё один транспорт сюда).
+ * ================================================================ */
+
+const notificationHistory = [];
+const NOTIFY_HISTORY_MAX = 200;
+const sseClients = new Set();
+
+/** Отправить нативную тост-плашку Windows (очередь, чтобы не плодить процессы). */
+const TOAST_PS1 = path.join(__dirname, '..', 'scripts', 'win-toast.ps1');
+let toastChain = Promise.resolve();
+function sendWindowsToast(title, body) {
+  if (process.platform !== 'win32' || process.env.NOTIFY_WINDOWS === '0') return toastChain;
+  toastChain = toastChain.then(() => new Promise((resolve) => {
+    const args = [
+      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+      '-File', TOAST_PS1, '-Title', String(title || ''), '-Message', String(body || ''),
+    ];
+    let child;
+    try {
+      child = spawn('powershell.exe', args, { windowsHide: true });
+    } catch (err) {
+      log('Windows-уведомление: ' + err.message);
+      resolve();
+      return;
+    }
+    let out = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { out += d; });
+    child.on('error', (err) => { log('Windows-уведомление: ' + err.message); resolve(); });
+    child.on('close', (code) => {
+      if (code !== 0) log(`Windows-уведомление: ошибка ${code} ${out.trim()}`);
+      resolve();
+    });
+  }));
+  return toastChain;
+}
+
+/** Разослать событие по указанным каналам (по умолчанию — windows + browser). */
+function dispatchNotification(ev, channels) {
+  const ch = new Set(Array.isArray(channels) && channels.length ? channels : ['windows', 'browser']);
+  notificationHistory.push(ev);
+  if (notificationHistory.length > NOTIFY_HISTORY_MAX) {
+    notificationHistory.splice(0, notificationHistory.length - NOTIFY_HISTORY_MAX);
+  }
+  log(`Уведомление: ${ev.title}${ev.body ? ' — ' + ev.body : ''}`);
+  if (ch.has('windows')) sendWindowsToast(ev.title, ev.body);
+  if (ch.has('browser')) {
+    const payload = `event: notification\ndata: ${JSON.stringify(ev)}\n\n`;
+    for (const res of sseClients) {
+      try { res.write(payload); } catch { /* соединение закрылось */ }
+    }
+  }
+}
+
+function readJsonBody(req, limit) {
+  const max = limit || 65536;
+  return new Promise((resolve, reject) => {
+    let raw = '';
+    req.setEncoding('utf8');
+    req.on('data', (c) => {
+      raw += c;
+      if (raw.length > max) { reject(new Error('Слишком большой запрос')); req.destroy(); }
+    });
+    req.on('end', () => {
+      if (!raw.trim()) return resolve({});
+      try { resolve(JSON.parse(raw)); } catch { reject(new Error('Некорректный JSON')); }
+    });
+    req.on('error', reject);
+  });
+}
+
+/* ---- Сценарии из data/notifications.json ---- */
+
+const NOTIFY_DEFAULT_FILE = path.join(__dirname, '..', 'data', 'notifications.json');
+let notifyRulesCache = { mtime: 0, rules: [] };
+const notifyRuleState = new Map(); /* rule.id -> состояние сценария */
+
+function loadNotifyRules() {
+  const file = process.env.NOTIFICATIONS_FILE || NOTIFY_DEFAULT_FILE;
+  let st;
+  try { st = fs.statSync(file); } catch { return notifyRulesCache.rules; }
+  if (st.mtimeMs === notifyRulesCache.mtime) return notifyRulesCache.rules;
+  try {
+    const cfg = notify.normalizeConfig(JSON.parse(fs.readFileSync(file, 'utf8')));
+    notifyRulesCache = { mtime: st.mtimeMs, rules: cfg.rules };
+    log(`Правила уведомлений: ${cfg.rules.length} (${file})`);
+  } catch (err) {
+    log('Правила уведомлений не прочитаны: ' + err.message);
+    notifyRulesCache = { mtime: st.mtimeMs, rules: [] };
+  }
+  return notifyRulesCache.rules;
+}
+
+/** Данные для одного шага правила. */
+async function ruleView(rule, now) {
+  if (rule.type === 'price_above' || rule.type === 'price_below' || rule.type === 'price_cross') {
+    const q = await getQuote(rule.symbol);
+    if (!q || q.price == null) return null;
+    return { price: q.price };
+  }
+  if (rule.type === 'spike_pct') {
+    const q = await getQuote(rule.symbol);
+    if (!q || q.price == null) return null;
+    return { price: q.price, ts: now };
+  }
+  /* остальным сценариям нужны свечи */
+  const data = await getHistory(rule.symbol, rule.range || '1y');
+  const closes = data && Array.isArray(data.points) ? data.points.map((p) => p[1]) : [];
+  if (closes.length < 3) return null;
+  if (rule.type === 'rsi_zone') {
+    const period = Number(rule.period) > 0 ? Number(rule.period) : 14;
+    const rsi = calcRSI(closes, period);
+    const val = rsi[rsi.length - 1];
+    return val == null ? null : { rsi: val };
+  }
+  if (rule.type === 'price_cross_ma') {
+    const period = Number(rule.period) > 0 ? Number(rule.period) : 200;
+    const arr = String(rule.ma || 'ema').toLowerCase() === 'sma'
+      ? calcSMA(closes, period) : calcEMA(closes, period);
+    const ma = arr[arr.length - 1];
+    if (ma == null) return null;
+    return { price: closes[closes.length - 1], ma };
+  }
+  if (rule.type === 'ma_cross') {
+    const fastP = Number(rule.fast) > 0 ? Number(rule.fast) : 50;
+    const slowP = Number(rule.slow) > 0 ? Number(rule.slow) : 200;
+    const fast = calcEMA(closes, fastP);
+    const slow = calcEMA(closes, slowP);
+    const f = fast[fast.length - 1];
+    const s = slow[slow.length - 1];
+    if (f == null || s == null) return null;
+    return { fast: f, slow: s };
+  }
+  return null;
+}
+
+let notifyTickBusy = false;
+async function notifyTick() {
+  if (notifyTickBusy) return;
+  notifyTickBusy = true;
+  try {
+    const rules = loadNotifyRules().filter((r) => r.enabled !== false);
+    const now = Date.now();
+    for (const rule of rules) {
+      try {
+        const view = await ruleView(rule, now);
+        if (!view) continue;
+        let st = notifyRuleState.get(rule.id);
+        if (!st) { st = {}; notifyRuleState.set(rule.id, st); }
+        const raw = notify.evaluateRule(rule, view, st, now);
+        if (!raw) continue;
+        dispatchNotification(notify.makeEvent(Object.assign({}, raw, {
+          source: 'rule',
+          data: Object.assign({ ruleId: rule.id }, raw.data || {}),
+        })));
+      } catch { /* ошибка одного правила не останавливает остальные */ }
+    }
+  } finally {
+    notifyTickBusy = false;
+  }
+}
+
+function startNotifyWatcher() {
+  if (process.env.NOTIFY_WATCHER === '0') return;
+  const intervalMs = Number(process.env.NOTIFY_INTERVAL_MS) || 15000;
+  const first = setTimeout(() => { notifyTick(); }, 1500);
+  if (first.unref) first.unref();
+  const timer = setInterval(() => { notifyTick(); }, intervalMs);
+  if (timer.unref) timer.unref();
+}
+
+async function handleApi(u, req, res) {
   if (u.pathname === '/api/quotes') {
     const symbols = [...new Set(
       (u.searchParams.get('symbols') || '')
@@ -1988,6 +2172,55 @@ async function handleApi(u, res) {
     });
   }
 
+  if (u.pathname === '/api/notifications/stream') {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      'Connection': 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+    res.write(': connected\n\n');
+    sseClients.add(res);
+    const ping = setInterval(() => {
+      try { res.write(': ping\n\n'); } catch { /* ignore */ }
+    }, 25000);
+    if (ping.unref) ping.unref();
+    res.on('close', () => {
+      clearInterval(ping);
+      sseClients.delete(res);
+    });
+    return;
+  }
+
+  if (u.pathname === '/api/notifications/history') {
+    return sendJSON(res, 200, { events: notificationHistory.slice(-50) });
+  }
+
+  if (u.pathname === '/api/notifications/test' && req.method === 'POST') {
+    const body = await readJsonBody(req).catch(() => ({}));
+    const ev = notify.makeEvent({
+      title: body.title || 'Stocks — проверка уведомлений',
+      body: body.body || 'Уведомления работают: панель Windows и браузер',
+      tag: 'test',
+      kind: 'test',
+      source: 'test',
+    });
+    dispatchNotification(ev);
+    return sendJSON(res, 200, { ok: true, event: ev });
+  }
+
+  if (u.pathname === '/api/notifications/emit' && req.method === 'POST') {
+    const body = await readJsonBody(req).catch(() => null);
+    if (!body || typeof body !== 'object') return sendJSON(res, 400, { error: 'Ожидается JSON' });
+    const ev = notify.makeEvent(Object.assign({}, body, {
+      source: body.source || 'client',
+      kind: body.kind || 'info',
+    }));
+    const channels = Array.isArray(body.channels) ? body.channels : ['windows', 'browser'];
+    dispatchNotification(ev, channels);
+    return sendJSON(res, 200, { ok: true, event: ev });
+  }
+
   if (u.pathname === '/api/search') {
     const q = (u.searchParams.get('q') || '').trim();
     if (!q) return sendJSON(res, 400, { error: 'Пустой поисковый запрос' });
@@ -2049,7 +2282,7 @@ function sendFileWithEtag(filePath, ext, req, res, preBuf) {
 const server = http.createServer(async (req, res) => {
   try {
     const u = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-    if (u.pathname.startsWith('/api/')) return await handleApi(u, res);
+    if (u.pathname.startsWith('/api/')) return await handleApi(u, req, res);
     return serveStatic(u.pathname, req, res);
   }
   catch (err) {
@@ -2069,4 +2302,7 @@ server.on('error', (e) => {
 server.listen(PORT, HOST, () => {
   log(`Stocks App запущен: http://${HOST}:${PORT}`);
   log('Источники: Yahoo Finance · МосБиржа (ISS) · СПБ Биржа.');
+  startNotifyWatcher();
+  const rules = loadNotifyRules();
+  if (rules.length) log(`Уведомления: активно правил — ${rules.filter((r) => r.enabled !== false).length}`);
 });
