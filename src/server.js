@@ -1252,8 +1252,14 @@ async function spbQuote(ticker) {
   const found = await spbFind(ticker);
   if (!found) throw notFoundErr('Тикер не найден на СПБ Бирже');
   const { row, kind } = found;
-  const price = spbNum(row.currentPrice);
-  const changePercent = spbPct(row.diffCurClose);
+  /* Цена СПБ — живая только если по бумаге сегодня были сделки.
+     У иностранных бумаг (eqf) торги остановлены, но API всё равно отдаёт
+     currentPrice — это замороженная цена 2023 года (AAPL 177, QQQ 361).
+     Без сделок price = null, и spbQuoteFull подставит МосБиржу или Yahoo. */
+  const trades = spbNum(row.tradesNumTotalAggr);
+  const hasTrades = trades != null && trades > 0;
+  const price = hasTrades ? spbNum(row.currentPrice) : null;
+  const changePercent = hasTrades ? spbPct(row.diffCurClose) : null;
   let previousClose = null;
   let change = null;
   if (price != null && changePercent != null) {
@@ -1280,7 +1286,8 @@ async function spbQuote(ticker) {
     dayHigh: price != null ? spbNum(row.maxPriceAggr) : null,
     dayLow: price != null ? spbNum(row.minPriceAggr) : null,
     volume: price != null ? spbNum(row.volumeTotalAggr) : null,
-    marketTime: Date.now(),
+    /* время последней сделки СПБ не отдаёт; без сделок не выдумываем «сейчас» */
+    marketTime: hasTrades ? Date.now() : null,
     spark: [],
   };
 }
@@ -1309,7 +1316,7 @@ async function spbQuoteFull(ticker) {
         exchange: 'СПБ Биржа',
         name: base.name,
         fullName: base.fullName,
-        note: 'На СПБ сделок ещё нет — показаны данные МосБиржи',
+        note: 'На СПБ сделок нет — показаны данные МосБиржи',
       };
     }
     const yq = await yahooQuote(ticker);
@@ -1319,7 +1326,7 @@ async function spbQuoteFull(ticker) {
       source: 'SPB',
       priceSource: 'YF',
       exchange: 'СПБ Биржа',
-      note: 'На СПБ сделок ещё нет — показаны данные Yahoo',
+      note: 'На СПБ сделок нет — показаны данные Yahoo',
     };
   } catch {
     return base;
