@@ -243,6 +243,9 @@ const FBMA = {
   tpMult: 1.5,
 };
 
+/* RSI: период 14, жёлтая MA по RSI — 14 (как в индикаторе RSI на TradingView) */
+const RSI_MA_PERIOD = 14;
+
 const state = {
   symbols: null,
   intervalSec: 15,
@@ -2134,6 +2137,23 @@ function expandViewToDrawings() {
   renderChart();
 }
 
+/** SMA по ряду с пропусками (null): окно из `period` подряд идущих
+ *  непустых значений; пока в окне есть дыра — результат null. */
+function smaNullable(arr, period) {
+  const out = new Array(arr.length).fill(null);
+  if (!arr || !period) return out;
+  let sum = 0, cnt = 0;
+  for (let i = 0; i < arr.length; i++) {
+    if (arr[i] != null) { sum += arr[i]; cnt++; }
+    if (i >= period) {
+      const old = arr[i - period];
+      if (old != null) { sum -= old; cnt--; }
+    }
+    if (i >= period - 1 && cnt === period) out[i] = sum / period;
+  }
+  return out;
+}
+
 function renderChart() {
   const r = state.lastChart;
   const wrap = $('#chartWrap');
@@ -2188,6 +2208,8 @@ function renderChart() {
   const fbSmaF = fbmaOn ? calcSMA(closesFull, FBMA.sma) : null;
   const atrF = fbmaOn ? calcATR(full, FBMA.atr) : null;
   const rsiF = ind.rsi ? calcRSI(closesFull, 14) : null;
+  /* жёлтая линия на RSI — его скользящая (MA 14, как в индикаторе RSI TradingView) */
+  const rsiMaF = rsiF ? smaNullable(rsiF, RSI_MA_PERIOD) : null;
   const macdF = ind.macd ? calcMACD(closesFull, 12, 26, 9) : null;
   const cut = (arr) => (arr ? arr.slice(i0, i1) : null);
   const ema20 = cut(ema20F);
@@ -2198,6 +2220,7 @@ function renderChart() {
   const fbEmas = fbEmaF ? fbEmaF.map(cut) : null;
   const fbSma = cut(fbSmaF);
   const rsi = cut(rsiF);
+  const rsiMa = cut(rsiMaF);
   /* дивергенции цены и RSI: цена идёт дальше, импульс — нет.
      Считаются по видимому окну, показываем не больше трёх последних. */
   const divergences = (rsi && pts.length > 20)
@@ -2213,7 +2236,7 @@ function renderChart() {
   const gap = 10;
   const paneDefs = [];
   if (showVol) paneDefs.push({ id: 'vol', h: 62 });
-  if (rsi) paneDefs.push({ id: 'rsi', h: 96 });
+  if (rsi) paneDefs.push({ id: 'rsi', h: 130 });
   if (macd) paneDefs.push({ id: 'macd', h: 82 });
   const paneSum = paneDefs.reduce((a, p) => a + p.h + gap, 0);
   /* в десктопной раскладке график занимает всю высоту правой колонки
@@ -2733,59 +2756,86 @@ function renderChart() {
   /* RSI */
   if (rsi) {
     const h = paneDefs.find((p) => p.id === 'rsi').h;
-    let lastRsi = null;
-    for (let i = rsi.length - 1; i >= 0; i--) if (rsi[i] != null) { lastRsi = rsi[i]; break; }
-    paneFrame(ctx, W, pad, paneY, lastRsi == null ? 'RSI 14' : `RSI 14 · ${lastRsi.toFixed(1)}`);
-    const top = paneY + 13;
-    const bottom = paneY + h - 13;
-    const Yr = (v) => top + (1 - v / 100) * (bottom - top);
+    paneFrame(ctx, W, pad, paneY, '');
+    const top = paneY + 16;
+    const bottom = paneY + h - 10;
 
-    /* уровни 50 / 70 / 30 — с подписями */
-    for (const [lvl, col, dash] of [
-      [70, 'rgba(239, 68, 68, 0.6)', [4, 4]],
-      [50, 'rgba(148, 163, 184, 0.35)', [2, 5]],
-      [30, 'rgba(34, 197, 94, 0.6)', [4, 4]],
-    ]) {
+    /* Шкала подстраивается под видимые значения (раньше была жёстко 0–100 —
+       при обычных 30–70 половина панели пустовала). Диапазон всегда включает
+       зоны 30/70, чтобы границы были видны. */
+    let dMin = Infinity, dMax = -Infinity;
+    for (let i = 0; i < rsi.length; i++) {
+      for (const arr of [rsi, rsiMa]) {
+        if (!arr) continue;
+        const v = arr[i];
+        if (v != null) { if (v < dMin) dMin = v; if (v > dMax) dMax = v; }
+      }
+    }
+    let lo = 0, hi = 100;
+    if (Number.isFinite(dMin)) {
+      const span = Math.max(4, dMax - dMin);
+      lo = Math.max(0, Math.min(dMin - span * 0.12, 28));
+      hi = Math.min(100, Math.max(dMax + span * 0.12, 72));
+    }
+    const Yr = (v) => top + (1 - (v - lo) / (hi - lo)) * (bottom - top);
+
+    /* зона 30–70 — лёгкая заливка, как в TradingView */
+    ctx.fillStyle = 'rgba(139, 92, 246, 0.09)';
+    ctx.fillRect(pad.l, Yr(70), iw, Yr(30) - Yr(70));
+
+    /* уровни 70 / 50 / 30 — тонкий пунктир */
+    for (const [lvl, alpha] of [[70, 0.55], [50, 0.3], [30, 0.55]]) {
       const y = Yr(lvl);
-      ctx.setLineDash(dash);
-      ctx.strokeStyle = col;
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = `rgba(148, 163, 184, ${alpha})`;
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(pad.l, y);
       ctx.lineTo(W - pad.r, y);
       ctx.stroke();
       ctx.setLineDash([]);
-      ctx.font = '9px system-ui, sans-serif';
-      ctx.textAlign = 'right';
-      ctx.textBaseline = 'middle';
-      ctx.fillStyle = col;
-      ctx.fillText(String(lvl), pad.l - 8, y);
     }
 
-    /* градиентная заливка под линией: пики и провалы читаются объёмом, а не одной ниткой */
-    const rsiGrad = ctx.createLinearGradient(0, top, 0, bottom);
-    rsiGrad.addColorStop(0, 'rgba(192, 132, 252, 0.16)');
-    rsiGrad.addColorStop(1, 'rgba(192, 132, 252, 0.01)');
-    ctx.beginPath();
-    let startedArea = false;
-    let lastX = null;
-    for (let i = 0; i < rsi.length; i++) {
-      const v = rsi[i];
-      if (v == null) continue;
-      const x = X(pts[i][0]);
-      if (!startedArea) { ctx.moveTo(x, bottom); startedArea = true; }
-      ctx.lineTo(x, Yr(v));
-      lastX = x;
-    }
-    if (startedArea) {
-      ctx.lineTo(lastX, bottom);
-      ctx.closePath();
-      ctx.fillStyle = rsiGrad;
-      ctx.fill();
+    /* подписи шкалы справа (как у TradingView) */
+    ctx.font = '9px system-ui, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    for (let lvl = 10; lvl <= 90; lvl += 10) {
+      if (lvl < lo || lvl > hi) continue;
+      const y = Yr(lvl);
+      if (y < top - 2 || y > bottom + 2) continue;
+      const strong = lvl === 70 || lvl === 50 || lvl === 30;
+      ctx.fillStyle = strong ? 'rgba(148, 163, 184, 0.85)' : 'rgba(148, 163, 184, 0.45)';
+      ctx.fillText(String(lvl), W - pad.r + 6, y);
     }
 
-    /* линия RSI — тонкая и аккуратная */
-    seriesLine(ctx, rsi, pts, X, Yr, '#c084fc', 1.6);
+    /* линии RSI (фиолетовая) и её MA 14 (жёлтая) — тонкие */
+    seriesLine(ctx, rsi, pts, X, Yr, '#a78bfa', 1.4);
+    if (rsiMa) seriesLine(ctx, rsiMa, pts, X, Yr, '#facc15', 1.2);
+
+    /* заголовок панели: RSI 14  <значение>  <MA> — цветом линий */
+    let lastRsi = null, lastMa = null;
+    for (let i = rsi.length - 1; i >= 0 && (lastRsi == null || lastMa == null); i--) {
+      if (lastRsi == null && rsi[i] != null) lastRsi = rsi[i];
+      if (lastMa == null && rsiMa && rsiMa[i] != null) lastMa = rsiMa[i];
+    }
+    ctx.font = '10px system-ui, sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    let lx = pad.l + 6;
+    ctx.fillStyle = '#8a97ab';
+    ctx.fillText('RSI 14', lx, paneY + 4);
+    lx += ctx.measureText('RSI 14').width + 8;
+    if (lastRsi != null) {
+      ctx.fillStyle = '#c084fc';
+      const txt = lastRsi.toFixed(2);
+      ctx.fillText(txt, lx, paneY + 4);
+      lx += ctx.measureText(txt).width + 8;
+    }
+    if (lastMa != null) {
+      ctx.fillStyle = '#facc15';
+      ctx.fillText(lastMa.toFixed(2), lx, paneY + 4);
+    }
 
     /* дивергенции: пунктир по RSI + подпись, на ценовой панели — вторая половина */
     for (const d of divergences) {
