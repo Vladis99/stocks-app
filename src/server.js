@@ -1958,7 +1958,7 @@ async function handleApi(u, res) {
   return sendJSON(res, 404, { error: 'Неизвестный API-метод' });
 }
 
-function serveStatic(pathname, res) {
+function serveStatic(pathname, req, res) {
   let rel = decodeURIComponent(pathname);
   if (rel === '/' || rel === '') rel = '/index.html';
   const filePath = path.normalize(path.join(PUBLIC_DIR, rel));
@@ -1968,15 +1968,41 @@ function serveStatic(pathname, res) {
   fs.readFile(filePath, (err, buf) => {
     if (err) {
       // SPA-фолбэк: неизвестные пути отдают index.html
-      return fs.readFile(path.join(PUBLIC_DIR, 'index.html'), (err2, indexBuf) => {
-        if (err2) return sendText(res, 404, 'Not found');
-        res.writeHead(200, { 'Content-Type': MIME['.html'], 'Cache-Control': 'no-cache' });
-        res.end(indexBuf);
-      });
+      return sendFileWithEtag(path.join(PUBLIC_DIR, 'index.html'), '.html', req, res);
     }
     const ext = path.extname(filePath).toLowerCase();
-    res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+    sendFileWithEtag(filePath, ext, req, res, buf);
+  });
+}
+
+let staticEtagSeq = 0;
+
+/** Статика с ETag/304: браузер всегда ревалидирует файл (Cache-Control:
+ *  no-cache), но после обновления кода не держит старую версию app.js —
+ *  правка файла меняет ETag, и ответ приходит 200 с новым содержимым. */
+function sendFileWithEtag(filePath, ext, req, res, preBuf) {
+  const finish = (buf) => {
+    let st = null;
+    try { st = fs.statSync(filePath); } catch { /* ignore */ }
+    const etag = st
+      ? `"${buf.length.toString(16)}-${Math.round(st.mtimeMs).toString(16)}"`
+      : `"${buf.length.toString(16)}-${++staticEtagSeq}"`;
+    const headers = {
+      'Content-Type': MIME[ext] || 'application/octet-stream',
+      'Cache-Control': 'no-cache',
+      ETag: etag,
+    };
+    if (req && req.headers['if-none-match'] === etag) {
+      res.writeHead(304, headers);
+      return res.end();
+    }
+    res.writeHead(200, headers);
     res.end(buf);
+  };
+  if (preBuf) return finish(preBuf);
+  fs.readFile(filePath, (err, buf) => {
+    if (err) return sendText(res, 404, 'Not found');
+    finish(buf);
   });
 }
 
@@ -1984,7 +2010,7 @@ const server = http.createServer(async (req, res) => {
   try {
     const u = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
     if (u.pathname.startsWith('/api/')) return await handleApi(u, res);
-    return serveStatic(u.pathname, res);
+    return serveStatic(u.pathname, req, res);
   }
   catch (err) {
     log('Ошибка запроса:', err.message);
