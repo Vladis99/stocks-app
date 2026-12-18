@@ -35,6 +35,18 @@ const path = require('path');
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '127.0.0.1';
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
+const SERVER_STARTED_AT = Date.now();
+
+/** Исходник сервера изменён ПОСЛЕ запуска процесса? Тогда процесс крутит
+ *  старый код — /api/health сообщит stale:true, интерфейс покажет предупреждение. */
+function serverCodeStale() {
+  try {
+    const m = fs.statSync(__filename).mtimeMs;
+    return m > SERVER_STARTED_AT + 1000;
+  } catch {
+    return false;
+  }
+}
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -1946,6 +1958,20 @@ async function handleApi(u, res) {
     } catch (err) {
       return sendJSON(res, err.status || 404, { error: err.message || 'Стакан недоступен' });
     }
+  }
+
+  if (u.pathname === '/api/health') {
+    const stale = serverCodeStale();
+    let codeMtime = null;
+    try { codeMtime = fs.statSync(__filename).mtimeMs; } catch { /* ignore */ }
+    return sendJSON(res, 200, {
+      ok: true,
+      startedAt: SERVER_STARTED_AT,
+      codeMtime,
+      stale,
+      uptimeSec: Math.round(process.uptime()),
+      pid: process.pid,
+    });
   }
 
   if (u.pathname === '/api/search') {

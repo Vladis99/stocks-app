@@ -1197,8 +1197,29 @@ async function refreshChartSilent() {
   finally { chartRefreshBusy = false; }
 }
 
+/**
+ * Проверка, что сервер запущен на актуальном коде: /api/health сравнивает
+ * время запуска процесса с mtime src/server.js. Если код новее процесса —
+ * показываем предупреждение (серверные правки без перезапуска не работают).
+ */
+async function checkServerHealth() {
+  let h;
+  try { h = await fetchJSON('/api/health'); } catch { return; }
+  const box = $('#staleWarn');
+  if (!box) return;
+  if (h && h.stale) {
+    const fmt = (ms) => new Date(ms).toLocaleString('ru-RU');
+    box.hidden = false;
+    box.textContent = `⚠ Сервер запущен ${fmt(h.startedAt)}, а его код изменён позже (${fmt(h.codeMtime)}). `
+      + 'Перезапустите сервер (scripts\\stop.cmd → scripts\\start.cmd) — иначе серверная часть работает по-старому.';
+  } else {
+    box.hidden = true;
+  }
+}
+
 async function refreshNow(fetchAll) {
   scheduleNext();
+  checkServerHealth();
   const fetchSyms = fetchAll ? state.symbols.slice() : autoSymbols();
   if (fetchSyms.length) {
     const url = '/api/quotes?symbols=' + encodeURIComponent(fetchSyms.join(','));

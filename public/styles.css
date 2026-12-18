@@ -28,6 +28,16 @@ body {
 
 [hidden] { display: none !important; }
 
+/* предупреждение: сервер запущен на старом коде (src/server.js менялся позже) */
+.stale-warn {
+  padding: 8px 20px;
+  background: #5a3d0a;
+  color: #fde68a;
+  border-bottom: 1px solid #b45309;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
 .muted { color: var(--muted); font-size: 12.5px; }
 
 /* ---------- Шапка ---------- */

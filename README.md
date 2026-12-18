@@ -240,9 +240,18 @@ On Windows you can double-click `scripts\start.cmd` (foreground) or `scripts\sta
 node src/server.js
 # или
 npm start
+# авто-перезапуск при правке src/server.js (Node ≥ 18.11):
+npm run dev
 ```
 
 Откройте **http://127.0.0.1:3000**
+
+> **Если правите код:** изменения в `src/server.js` вступают в силу только
+> после перезапуска процесса сервера (фронтенд `public/*` подхватывается по
+> Ctrl+F5). Чтобы не гадать, сервер отдаёт `GET /api/health` со сравнением
+> времени запуска и mtime `src/server.js`; пока процесс старый, интерфейс
+> показывает жёлтую плашку «Сервер запущен раньше, чем обновлён его код —
+> перезапустите». Для разработки удобно `npm run dev` (`node --watch`).
 
 Другой порт (PowerShell):
 
@@ -298,6 +307,7 @@ stocks-app/
 | GET | `/api/quotes?symbols=AAPL,MOEX:SBER,SPB:TSLA` | Текущие котировки (цена, изменение, спарклайн дня) |
 | GET | `/api/chart/SYMBOL?range=1mo` | История цен: `1d`, `5d`, `1mo`, `6mo`, `1y`, `5y` |
 | GET | `/api/search?q=сбер` | Поиск тикеров по всем источникам |
+| GET | `/api/health` | `startedAt`, `codeMtime`, `stale` — не устарел ли запущенный сервер |
 
 Примеры:
 
