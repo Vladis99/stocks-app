@@ -924,6 +924,22 @@ button.rm:hover { color: var(--red); background: rgba(239, 68, 68, 0.12); }
   align-items: center;
 }
 
+/* подсказка о линиях за пределами видимого окна */
+.chart-hint {
+  position: absolute;
+  left: 68px;
+  bottom: 30px;
+  z-index: 5;
+  padding: 4px 10px;
+  font-size: 11px;
+  color: #2dd4bf;
+  background: rgba(10, 15, 24, 0.85);
+  border: 1px solid rgba(45, 212, 191, 0.45);
+  border-radius: 999px;
+  cursor: pointer;
+}
+.chart-hint:hover { background: rgba(45, 212, 191, 0.14); }
+
 /* ---------- Стакан ---------- */
 .ob-panel {
   position: absolute;

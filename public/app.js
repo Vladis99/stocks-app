@@ -1363,33 +1363,71 @@ function firstBarAtOrAfter(pts, t) {
   return lo < pts.length ? lo : pts.length - 1;
 }
 
+/** Индекс последнего бара с меткой времени <= t (или -1). */
+function lastBarAtOrBefore(pts, t) {
+  let lo = 0, hi = pts.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (pts[mid][0] <= t) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo - 1;
+}
+
+/** Сколько баров комфортно показывать в окне при текущей ширине графика. */
+function wantBars() {
+  const wrap = $('#chartWrap');
+  const width = wrap && wrap.clientWidth ? wrap.clientWidth : 820;
+  const plot = Math.max(320, width - 62 - 72);
+  return Math.max(60, Math.min(160, Math.round(plot / 5.5)));
+}
+
 /**
  * Стартовое окно графика после загрузки.
- * 1Ч и 4Ч отдаются с годовым запасом истории (чтобы линии, нарисованные на
- * других ТФ, оставались в данных и EMA 200 считалась), но открывать такой
- * массив целиком — каша из тысяч баров. Поэтому по умолчанию показываем
- * только последние ~120 баров, остальное — колесом мыши / перетаскиванием.
- * Если на тикере есть нарисованные линии, не попавшие в это окно, окно
- * расширяется влево до самой ранней из них — рисунок не должен «пропадать»
- * при переключении таймфрейма.
+ *
+ * Правила (в порядке приоритета):
+ *  1. Смена таймфрейма того же тикера — сохраняем видимый ДИАПАЗОН ДАТ
+ *     (как TradingView), если он влезает в читаемое число баров (≤ 2×want).
+ *     Например, смотря последний месяц на 1Д и переходя на 4Ч, видим тот же
+ *     месяц; год на 1Д → на 4Ч это 1500 баров, поэтому откатываемся к п.2.
+ *  2. 1Ч и 4Ч при открытии тикера — последние ~120 баров (год истории
+ *     остаётся в памяти и доступен колесом мыши / перетаскиванием).
+ *  3. Нарисованные линии: если они не попали в окно, окно расширяется влево
+ *     до самой ранней, НО только пока это не раздувает график сверх 2×want.
+ *     Дальние линии не «склеивают» график — на них указывает подсказка
+ *     «линий вне окна» с кнопкой показать.
  */
-function defaultView(range, chart) {
+function defaultView(range, chart, prev) {
   const pts = chart && chart.points ? chart.points : [];
   const n = pts.length;
   if (!n) return null;
+  const want = wantBars();
+  const maxBars = Math.round(want * 2);
+  const intraday = range === '1h' || range === '4h';
 
   let view = null;
-  if (range === '1h' || range === '4h') {
-    const wrap = $('#chartWrap');
-    const width = wrap && wrap.clientWidth ? wrap.clientWidth : 820;
-    const plot = Math.max(320, width - 62 - 72);
-    const want = Math.max(60, Math.min(160, Math.round(plot / 5.5)));
-    if (n > want) view = [n - want, n];
+
+  /* 1) смена таймфрейма — держим тот же диапазон дат, если он помещается */
+  if (prev && prev.points && prev.points.length && prev.range && prev.range !== range) {
+    const pPts = prev.points;
+    let p0 = 0, p1 = pPts.length;
+    if (Array.isArray(prev.view)) {
+      p0 = Math.max(0, Math.min(prev.view[0], pPts.length - 1));
+      p1 = Math.max(p0 + 1, Math.min(prev.view[1], pPts.length));
+    }
+    const i0 = firstBarAtOrAfter(pts, pPts[p0][0]);
+    const i1 = lastBarAtOrBefore(pts, pPts[p1 - 1][0]);
+    const count = i1 - i0 + 1;
+    if (count >= 10 && count <= maxBars) view = [i0, i1 + 1];
   }
 
+  /* 2) «близкий» старт для внутридневных ТФ */
+  if (!view && intraday && n > want) view = [n - want, n];
+
+  /* 3) линии вне окна — расширяем только в пределах читаемого лимита */
   const lines = (state.drawings && state.drawings.lines) || [];
-  if (lines.length) {
-    const winStart = view ? pts[view[0]][0] : pts[0][0];
+  if (lines.length && view) {
+    const winStart = pts[view[0]][0];
     let earliest = null;
     for (const L of lines) {
       for (const t of [L.t1, L.t2]) {
@@ -1399,7 +1437,9 @@ function defaultView(range, chart) {
         }
       }
     }
-    if (earliest != null) view = [Math.max(0, earliest - 5), view ? view[1] : n];
+    if (earliest != null && view[1] - Math.max(0, earliest - 3) <= maxBars) {
+      view = [Math.max(0, earliest - 3), view[1]];
+    }
   }
   return view;
 }
@@ -1408,6 +1448,10 @@ async function loadChart() {
   if (!state.selected) return;
   const symbol = state.selected;
   const range = state.range;
+  /* снимок прошлого графика до await: для сохранения диапазона дат при смене ТФ */
+  const prevSnap = (state.lastChart && state.lastChart.points && state.lastChart.points.length)
+    ? { points: state.lastChart.points, range: state.lastChart.range, view: state.view }
+    : null;
   const status = $('#chartStatus');
   status.textContent = 'Загрузка…';
   status.hidden = false;
@@ -1429,7 +1473,7 @@ async function loadChart() {
       toast(`Для ${splitSymbol(state.selected).display} нет свечей ${prev ? prev.label : r.range} — открыт дневной график`);
     }
     state.lastChart = r;
-    state.view = defaultView(state.range, r);
+    state.view = defaultView(state.range, r, prevSnap);
     state.drawPts = [];
     state.drawCursor = null;
     if (r.resolved && r.resolved !== symbol) state.drawings = drawingsFor(state.selected);
@@ -1549,10 +1593,16 @@ function openLogoPalette(symbol, anchor) {
 function renderDetailHeader(r) {
   r = r || {}; /* шапку можно обновлять и без загруженного графика */
   const q = state.quotes.get(state.selected);
-  const price = q && q.price != null ? q.price : r.price;
+  /* цена и изменение строго из одного источника: если есть котировка —
+     только её поля; данные графика (prevClose другого рынка) не подмешиваем,
+     иначе получались «изменения» вроде 177$ − 326$ = −46% */
+  const haveQuote = !!(q && q.price != null);
+  const price = haveQuote ? q.price : r.price;
   const currency = (q && q.currency !== undefined) ? q.currency : r.currency;
   const symEl = $('#detailSymbol');
-  symEl.textContent = splitSymbol(state.selected).display;
+  const sp = splitSymbol(state.selected);
+  /* префикс биржи показываем и в заголовке: SPB:AAPL и AAPL — разные строки */
+  symEl.textContent = sp.source ? `${sp.source}:${sp.display}` : sp.display;
   if (state.headerLogoFor !== state.selected) {
     state.headerLogoFor = state.selected;
     /* контейнер ищем от стабильного родителя .detail-title: если искать
@@ -1595,9 +1645,11 @@ function renderDetailHeader(r) {
   if (price != null) state.lastHeaderPrice = price;
 
   let change = null, pct = null;
-  if (q && q.change != null) {
-    change = q.change;
-    pct = q.changePercent;
+  if (haveQuote) {
+    if (q.change != null) {
+      change = q.change;
+      pct = q.changePercent;
+    }
   } else if (r.previousClose != null && price != null) {
     change = price - r.previousClose;
     pct = (change / r.previousClose) * 100;
@@ -1998,6 +2050,66 @@ function axisHit(g, px, py) {
   return null;
 }
 
+/** Линии вне видимого окна (но в пределах загруженных данных): счётчик и
+ *  индекс самой ранней из них — чтобы предложить кнопкой расширить окно. */
+function offViewInfo(pts, full) {
+  const lines = (state.drawings && state.drawings.lines) || [];
+  if (!lines.length || !pts.length || !full.length) return { count: 0, earliest: null };
+  const visA = pts[0][0];
+  const visB = pts[pts.length - 1][0];
+  const dataA = full[0][0];
+  const dataB = full[full.length - 1][0];
+  let count = 0;
+  let earliest = null;
+  for (const L of lines) {
+    const lo = Math.min(L.t1, L.t2);
+    const hi = Math.max(L.t1, L.t2);
+    if (hi >= visA && lo <= visB) continue;      /* видимая часть есть */
+    if (hi < dataA || lo > dataB) continue;      /* вне загруженных данных */
+    count++;
+    const idx = firstBarAtOrAfter(full, Math.max(lo, dataA));
+    if (earliest == null || idx < earliest) earliest = idx;
+  }
+  return { count, earliest };
+}
+
+/** Показать/спрятать подсказку «линий вне окна» под графиком. */
+function updateOffViewHint(pts, full) {
+  const hint = $('#offViewHint');
+  if (!hint) return;
+  const info = offViewInfo(pts, full);
+  state.offViewLines = info;
+  if (info.count > 0) {
+    hint.hidden = false;
+    hint.textContent = `↤ линий вне окна: ${info.count} — показать`;
+  } else {
+    hint.hidden = true;
+  }
+}
+
+/** Клик по подсказке: расширить окно просмотра до самой ранней линии. */
+function expandViewToDrawings() {
+  if (!state.lastChart || !state.lastChart.points) return;
+  const full = state.lastChart.points;
+  const lines = (state.drawings && state.drawings.lines) || [];
+  if (!lines.length) return;
+  const dataA = full[0][0];
+  const dataB = full[full.length - 1][0];
+  let earliest = null;
+  for (const L of lines) {
+    for (const t of [L.t1, L.t2]) {
+      const tt = Math.max(dataA, Math.min(dataB, t));
+      const idx = firstBarAtOrAfter(full, tt);
+      if (earliest == null || idx < earliest) earliest = idx;
+    }
+  }
+  if (earliest == null) return;
+  const end = Array.isArray(state.view) ? state.view[1] : full.length;
+  state.view = [Math.max(0, Math.min(earliest - 3, end - 15)), end];
+  hover.idx = null;
+  renderChart();
+}
+
 function renderChart() {
   const r = state.lastChart;
   const wrap = $('#chartWrap');
@@ -2017,6 +2129,8 @@ function renderChart() {
     ctx.fillText('Нет данных за выбранный период', W / 2, H0 / 2);
     state.chartGeom = null;
     hideTooltip();
+    const oh = $('#offViewHint');
+    if (oh) oh.hidden = true;
     return;
   }
 
@@ -2029,6 +2143,7 @@ function renderChart() {
     i1 = Math.min(full.length, Math.max(i0 + 15, state.view[1]));
   }
   const pts = full.slice(i0, i1);
+  updateOffViewHint(pts, full);
   const closesFull = full.map((p) => p[1]);
   const vols = pts.map((p) => (p.length > 2 ? p[2] : null));
   const closes = pts.map((p) => p[1]);
@@ -3534,6 +3649,20 @@ function bindEvents() {
   });
 
   $('#closeDetail').addEventListener('click', closeDetail);
+
+  /* подсказка «линий вне окна»: появляется, когда на тикере есть линии
+     старше видимого окна; клик расширяет окно до них */
+  {
+    const wrap = $('#chartWrap');
+    if (wrap) {
+      const hint = el('button', 'chart-hint');
+      hint.id = 'offViewHint';
+      hint.hidden = true;
+      hint.title = 'Есть нарисованные линии вне видимого окна — нажмите, чтобы показать их';
+      hint.addEventListener('click', (e) => { e.stopPropagation(); expandViewToDrawings(); });
+      wrap.appendChild(hint);
+    }
+  }
 
   const canvas = $('#detailChart');
   canvas.addEventListener('mousemove', (e) => {
