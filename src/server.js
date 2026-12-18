@@ -1283,7 +1283,6 @@ async function spbQuote(ticker) {
   }
   return {
     source: 'SPB',
-    priceSource: 'SPB',
     notFound: false,
     symbol: 'SPB:' + ticker,
     kind,
@@ -1331,7 +1330,6 @@ async function spbQuoteFull(ticker) {
         symbol: 'SPB:' + ticker,
         resolved: ticker,
         alias: 'SPB:' + ticker,
-        aliasLabel: 'иностранные бумаги на СПБ не торгуются — та же бумага на Yahoo',
       };
     } catch {
       return { ...base, unavailable: true, exchange: 'Yahoo Finance' };
@@ -1339,9 +1337,9 @@ async function spbQuoteFull(ticker) {
   }
 
   if (base.price != null) {
-    base.spark = await spbFallbackSpark(ticker, base.kind).catch(() => base.spark);
-    base.sparkHour = await spbFallbackSparkHour(ticker, base.kind).catch(() => []);
-    base.spark4h = await spbFallbackSpark4h(ticker, base.kind).catch(() => []);
+    base.spark = await spbFallbackSpark(ticker).catch(() => base.spark);
+    base.sparkHour = await spbFallbackSparkHour(ticker).catch(() => []);
+    base.spark4h = await spbFallbackSpark4h(ticker).catch(() => []);
     return base;
   }
 
@@ -1359,22 +1357,17 @@ async function spbQuoteFull(ticker) {
   }
 }
 
-async function spbFallbackSpark(ticker, kind) {
-  if (kind === 'rus') return downsample(await moexSpark(ticker), 60);
-  const q = await yahooQuote(ticker);
-  return q.spark;
+/* Спарклайны СПБ-бумаги без сделок — по свечам МосБиржи (та же российская бумага). */
+async function spbFallbackSpark(ticker) {
+  return downsample(await moexSpark(ticker), 60);
 }
 
-async function spbFallbackSparkHour(ticker, kind) {
-  if (kind === 'rus') return hourTail(await moexSpark(ticker));
-  const q = await yahooQuote(ticker);
-  return q.sparkHour || [];
+async function spbFallbackSparkHour(ticker) {
+  return hourTail(await moexSpark(ticker));
 }
 
-async function spbFallbackSpark4h(ticker, kind) {
-  if (kind === 'rus') return sparkTail(await moexSpark(ticker), 4 * 3600_000, 24);
-  const q = await yahooQuote(ticker);
-  return q.spark4h || [];
+async function spbFallbackSpark4h(ticker) {
+  return sparkTail(await moexSpark(ticker), 4 * 3600_000, 24);
 }
 
 /** История для СПБ-тикера: рос. бумаги — свечи МосБиржи, иностранные — Yahoo. */
@@ -1452,7 +1445,6 @@ async function getQuote(raw) {
     q.symbol = typed;
     q.resolved = resolved;
     q.alias = typed;
-    q.aliasLabel = alias ? alias.label : 'Символ TradingView';
   }
   return q;
 }

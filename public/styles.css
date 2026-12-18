@@ -748,8 +748,6 @@ table.watch th.drop-right { box-shadow: inset -2px 0 0 var(--accent); }
 .rule-item-live { font-size: 11px; color: var(--muted); line-height: 1.35; }
 .rule-item-live.ok { color: var(--green); }
 .rule-item-live.off { color: var(--amber); }
-.rule-item-actions { display: flex; align-items: center; gap: 2px; }
-.rule-item-actions .alert-x { font-size: 12px; }
 .rule-toggle { width: 14px; height: 14px; accent-color: #4f8cff; cursor: pointer; }
 .rules-empty { font-size: 11.5px; color: var(--muted); line-height: 1.45; padding: 4px 2px; }
 .alerts-section-sep { height: 1px; background: var(--border); margin: 6px 0 4px; }
@@ -770,11 +768,6 @@ tr.row-error { cursor: default; opacity: 0.65; }
   background: rgba(245, 158, 11, 0.14);
   color: var(--amber);
   border: 1px solid rgba(245, 158, 11, 0.4);
-}
-.tag.src-moex {
-  background: rgba(79, 140, 255, 0.14);
-  color: #7aa7ff;
-  border-color: rgba(79, 140, 255, 0.4);
 }
 .tag.src-spb {
   background: rgba(167, 139, 250, 0.14);

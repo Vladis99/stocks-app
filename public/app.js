@@ -60,7 +60,7 @@ function splitSymbol(raw) {
  */
 function sourceTag(parts) {
   if (!parts.source || parts.source === 'MOEX') return null;
-  return el('span', 'tag src-' + parts.source.toLowerCase(), parts.source);
+  return el('span', 'tag src-spb', parts.source);
 }
 
 /* ---------- Форматирование ---------- */
@@ -90,14 +90,6 @@ function pctFmt(v) {
   return (v > 0 ? '+' : '') + v.toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' %';
 }
 
-function volumeFmt(v) {
-  if (v == null) return '—';
-  if (v >= 1e9) return (v / 1e9).toLocaleString('ru-RU', { maximumFractionDigits: 2 }) + ' млрд';
-  if (v >= 1e6) return (v / 1e6).toLocaleString('ru-RU', { maximumFractionDigits: 1 }) + ' млн';
-  if (v >= 1e3) return (v / 1e3).toLocaleString('ru-RU', { maximumFractionDigits: 1 }) + ' тыс.';
-  return v.toLocaleString('ru-RU');
-}
-
 function numShort(v) {
   const abs = Math.abs(v);
   if (abs >= 1e9) return (v / 1e9).toLocaleString('ru-RU', { maximumFractionDigits: 1 }) + ' млрд';
@@ -107,17 +99,6 @@ function numShort(v) {
 
 function numFull(v) {
   return v.toLocaleString('ru-RU', { maximumFractionDigits: 2 });
-}
-
-function sourceLabel(q) {
-  if (!q) return '—';
-  if (q.source === 'MOEX') return 'MOEX ISS (МосБиржа)';
-  if (q.source === 'SPB') {
-    if (q.priceSource === 'MOEX') return 'СПБ Биржа · цены МосБиржи';
-    if (q.priceSource === 'YF') return 'СПБ Биржа · цены Yahoo';
-    return 'spbexchange.ru';
-  }
-  return 'Yahoo Finance';
 }
 
 /* ================= Состояние ================= */
@@ -284,8 +265,6 @@ const state = {
   serverRulesRuntime: {}, // id правила -> { ts, view, met } последнего опроса
   serverRulesSig: '',   // отпечаток для пропуска лишних перерисовок
   serverRulesError: null,
-  userGroups: null,     // пользовательские группы: [{id, name, auto, seed?}]
-  assign: {},           // symbol -> id группы (нет записи = «Без группы»)
   logoColors: null,     // symbol -> цвет значка (выбирается кликом по логотипу)
   view: null,           // окно графика [i0, i1] при зуме (null = всё)
   priceZoom: 1,         // ручной масштаб цены (1 = авто-подгонка)
@@ -1738,7 +1717,6 @@ function analyzeSeries(points, interval) {
   const ema200 = calcEMA(closes, 200);
   const sma20S = calcSMA(closes, 20);
   const sma200S = calcSMA(closes, 200);
-  const sma20 = sma20S[i];
   const m = calcMACD(closes);
 
   const rsiV = rsi[i];
@@ -2014,45 +1992,6 @@ function seriesLine(ctx, series, pts, X, Y, color, width) {
   ctx.lineWidth = width;
   ctx.lineJoin = 'round';
   ctx.stroke();
-}
-
-/**
- * Заливка выходов RSI за уровень: где линия выше level (или ниже, если below)
- * — заметная цветная заливка между линией и уровнем. Пересечения уровня
- * внутри сегмента интерполируются, чтобы заливка была точной по краям.
- */
-function rsiExcursionFill(ctx, series, pts, X, Y, level, color, below) {
-  const yLevel = Y(level);
-  for (let i = 1; i < series.length; i++) {
-    const a = series[i - 1];
-    const b = series[i];
-    if (a == null || b == null) continue;
-    const overA = below ? a < level : a > level;
-    const overB = below ? b < level : b > level;
-    if (!overA && !overB) continue;
-    const xa = X(pts[i - 1][0]);
-    const xb = X(pts[i][0]);
-    let x1 = xa, y1 = Y(a);
-    let x2 = xb, y2 = Y(b);
-    if (!overA) {
-      const k = (level - a) / (b - a);
-      x1 = xa + (xb - xa) * k;
-      y1 = yLevel;
-    }
-    if (!overB) {
-      const k = (level - a) / (b - a);
-      x2 = xa + (xb - xa) * k;
-      y2 = yLevel;
-    }
-    ctx.fillStyle = color;
-    ctx.beginPath();
-    ctx.moveTo(x1, y1);
-    ctx.lineTo(x2, y2);
-    ctx.lineTo(x2, yLevel);
-    ctx.lineTo(x1, yLevel);
-    ctx.closePath();
-    ctx.fill();
-  }
 }
 
 /* ---------- Рисование: линии и уровни (сохраняются по тикеру) ---------- */
