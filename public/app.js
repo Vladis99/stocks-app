@@ -1198,23 +1198,31 @@ async function refreshChartSilent() {
 }
 
 /**
- * Проверка, что сервер запущен на актуальном коде: /api/health сравнивает
- * время запуска процесса с mtime src/server.js. Если код новее процесса —
- * показываем предупреждение (серверные правки без перезапуска не работают).
+ * Проверка актуальности: /api/health сравнивает время запуска процесса с
+ * mtime src/server.js (stale — сервер крутит старый код), а mtime public/app.js
+ * сравниваем с тем, что видели при загрузке страницы (appMtime изменился —
+ * интерфейс на сервере новее открытой вкладки, нужен Ctrl+F5).
  */
+let uiSeenAppMtime = null;
 async function checkServerHealth() {
   let h;
   try { h = await fetchJSON('/api/health'); } catch { return; }
   const box = $('#staleWarn');
   if (!box) return;
+  const msgs = [];
+  if (h && h.appMtime) {
+    if (uiSeenAppMtime == null) uiSeenAppMtime = h.appMtime;
+    else if (h.appMtime !== uiSeenAppMtime) {
+      msgs.push('Интерфейс на сервере обновился — нажмите Ctrl+F5, чтобы загрузить новую версию.');
+    }
+  }
   if (h && h.stale) {
     const fmt = (ms) => new Date(ms).toLocaleString('ru-RU');
-    box.hidden = false;
-    box.textContent = `⚠ Сервер запущен ${fmt(h.startedAt)}, а его код изменён позже (${fmt(h.codeMtime)}). `
-      + 'Перезапустите сервер (scripts\\stop.cmd → scripts\\start.cmd) — иначе серверная часть работает по-старому.';
-  } else {
-    box.hidden = true;
+    msgs.push(`⚠ Сервер запущен ${fmt(h.startedAt)}, а его код изменён позже (${fmt(h.codeMtime)}). `
+      + 'Перезапустите сервер (scripts\\stop.cmd → scripts\\start.cmd) — иначе серверная часть работает по-старому.');
   }
+  box.hidden = !msgs.length;
+  if (msgs.length) box.textContent = msgs.join(' ');
 }
 
 async function refreshNow(fetchAll) {
@@ -1408,22 +1416,21 @@ function wantBars() {
  *
  * Правила (в порядке приоритета):
  *  1. Смена таймфрейма того же тикера — сохраняем видимый ДИАПАЗОН ДАТ
- *     (как TradingView), если он влезает в читаемое число баров (≤ 2×want).
+ *     (как TradingView), если он влезает в читаемое число баров (≤ 1.35×want).
  *     Например, смотря последний месяц на 1Д и переходя на 4Ч, видим тот же
- *     месяц; год на 1Д → на 4Ч это 1500 баров, поэтому откатываемся к п.2.
- *  2. 1Ч и 4Ч при открытии тикера — последние ~120 баров (год истории
- *     остаётся в памяти и доступен колесом мыши / перетаскиванием).
- *  3. Нарисованные линии: если они не попали в окно, окно расширяется влево
- *     до самой ранней, НО только пока это не раздувает график сверх 2×want.
- *     Дальние линии не «склеивают» график — на них указывает подсказка
- *     «линий вне окна» с кнопкой показать.
+ *     месяц; год на 1Д → на 4Ч это 500 баров, поэтому откатываемся к п.2.
+ *  2. 1Ч и 4Ч — всегда последние ~120 баров (год истории остаётся в памяти
+ *     и доступен колесом мыши / перетаскиванием).
+ *  Нарисованные линии окно НЕ расширяют: иначе старая линия «склеивала»
+ *  график в сотни баров. Если линии вне окна — внизу подсказка
+ *  «↤ линий вне окна: N — показать», по клику окно расширяется до них.
  */
 function defaultView(range, chart, prev) {
   const pts = chart && chart.points ? chart.points : [];
   const n = pts.length;
   if (!n) return null;
   const want = wantBars();
-  const maxBars = Math.round(want * 2);
+  const maxPreserve = Math.round(want * 1.35);
   const intraday = range === '1h' || range === '4h';
 
   let view = null;
@@ -1439,29 +1446,12 @@ function defaultView(range, chart, prev) {
     const i0 = firstBarAtOrAfter(pts, pPts[p0][0]);
     const i1 = lastBarAtOrBefore(pts, pPts[p1 - 1][0]);
     const count = i1 - i0 + 1;
-    if (count >= 10 && count <= maxBars) view = [i0, i1 + 1];
+    if (count >= 10 && count <= maxPreserve) view = [i0, i1 + 1];
   }
 
   /* 2) «близкий» старт для внутридневных ТФ */
   if (!view && intraday && n > want) view = [n - want, n];
 
-  /* 3) линии вне окна — расширяем только в пределах читаемого лимита */
-  const lines = (state.drawings && state.drawings.lines) || [];
-  if (lines.length && view) {
-    const winStart = pts[view[0]][0];
-    let earliest = null;
-    for (const L of lines) {
-      for (const t of [L.t1, L.t2]) {
-        if (t >= pts[0][0] && t < winStart) {
-          const idx = firstBarAtOrAfter(pts, t);
-          if (earliest == null || idx < earliest) earliest = idx;
-        }
-      }
-    }
-    if (earliest != null && view[1] - Math.max(0, earliest - 3) <= maxBars) {
-      view = [Math.max(0, earliest - 3), view[1]];
-    }
-  }
   return view;
 }
 
@@ -2326,7 +2316,9 @@ function renderChart() {
 
   if (asCandles) {
     /* свечи: тело open-close, тень high-low */
-    const bodyW = Math.max(2, Math.min(12, (iw / pts.length) * 0.7));
+    /* минимум 1px (а не 2): на плотном графике (после «показать все линии»)
+       тонкие тела не сливаются в сплошную ленту */
+    const bodyW = Math.max(1, Math.min(12, (iw / pts.length) * 0.7));
     for (let i = 0; i < pts.length; i++) {
       const t = pts[i][0];
       const c = pts[i][1];

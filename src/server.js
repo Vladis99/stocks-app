@@ -1964,10 +1964,13 @@ async function handleApi(u, res) {
     const stale = serverCodeStale();
     let codeMtime = null;
     try { codeMtime = fs.statSync(__filename).mtimeMs; } catch { /* ignore */ }
+    let appMtime = null;
+    try { appMtime = fs.statSync(path.join(PUBLIC_DIR, 'app.js')).mtimeMs; } catch { /* ignore */ }
     return sendJSON(res, 200, {
       ok: true,
       startedAt: SERVER_STARTED_AT,
       codeMtime,
+      appMtime,
       stale,
       uptimeSec: Math.round(process.uptime()),
       pid: process.pid,
