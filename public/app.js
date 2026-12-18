@@ -112,7 +112,7 @@ function sourceLabel(q) {
 
 /* ================= Состояние ================= */
 
-const DEFAULT_SYMBOLS = ['AAPL', 'NVDA', 'MOEX:IMOEX', 'MOEX:SBER', 'MOEX:GAZP', 'SPB:AAPL', 'BABA', '0700.HK', 'BTC-USD', 'BR1!', 'MX1!', 'USD000UTSTOM', 'CNYRUB_TOM'];
+const DEFAULT_SYMBOLS = ['AAPL', 'NVDA', 'MOEX:IMOEX', 'MOEX:SBER', 'MOEX:GAZP', 'BABA', '0700.HK', 'BTC-USD', 'BR1!', 'MX1!', 'USD000UTSTOM', 'CNYRUB_TOM'];
 const POPULAR = ['AAPL', 'NVDA', 'MOEX:IMOEX', 'MOEX:SBER', 'MOEX:GAZP', 'SPB:TSLA', 'BABA', '0700.HK', '000001.SS', 'MX1!', 'BR1!', 'USD000UTSTOM', 'CNYRUB_TOM', 'EURUSD=X', 'USDCNY=X', 'BTC-USD', 'ETH-USD', 'BZ=F', 'GC=F'];
 const LS_SYMBOLS = 'stocks-app.watchlist.v1';
 const LS_INTERVAL = 'stocks-app.interval.v1';
@@ -1129,22 +1129,35 @@ function autoSymbols() {
 function applyQuotes(quotes) {
   const map = new Map(state.quotes);
   const aliasNotes = new Set();
+  let symbolsChanged = false;
   for (const q of quotes || []) {
     let key = q.symbol;
     if (q.resolved && q.resolved !== q.symbol) {
       const i = state.symbols.indexOf(q.symbol);
       if (i !== -1) {
-        state.symbols[i] = q.resolved;
-        if (state.assign[q.symbol] != null) state.assign[q.resolved] = state.assign[q.symbol];
-        delete state.assign[q.symbol];
-        saveLS(LS_SYMBOLS, state.symbols);
-        saveAssign();
+        const already = state.symbols.indexOf(q.resolved);
+        if (already !== -1 && already !== i) {
+          /* такая бумага уже есть в списке (SPB:AAPL → AAPL) — строку-псевдоним
+             убираем, чтобы не было двух одинаковых строк */
+          state.symbols.splice(i, 1);
+          delete state.assign[q.symbol];
+        } else {
+          state.symbols[i] = q.resolved;
+          if (state.assign[q.symbol] != null) state.assign[q.resolved] = state.assign[q.symbol];
+          delete state.assign[q.symbol];
+        }
+        if (state.selected === q.symbol) state.selected = q.resolved;
+        symbolsChanged = true;
       }
       if (q.alias) aliasNotes.add(`${q.alias} → ${q.resolved}`);
       key = q.resolved;
       q.symbol = key;
     }
     map.set(key, q);
+  }
+  if (symbolsChanged) {
+    saveLS(LS_SYMBOLS, state.symbols);
+    saveAssign();
   }
   state.quotes = map;
   for (const note of aliasNotes) toast(`Тикер ${note}`);
@@ -1361,7 +1374,8 @@ function openDetail(symbol) {
   state.measures = [];
   state.measureAnchor = null;
   setDrawTool(null);
-  $('#detailSymbol').textContent = splitSymbol(symbol).display;
+  const sp0 = splitSymbol(symbol);
+  $('#detailSymbol').textContent = sp0.source ? `${sp0.source}:${sp0.display}` : sp0.display;
   $('#detailName').textContent = '';
   $('#detailPrice').textContent = '…';
   $('#detailChange').textContent = '';
@@ -1637,7 +1651,6 @@ function renderDetailHeader(r) {
     name = (q && q.name) || r.name || '';
     const exchange = (q && q.exchange) || r.exchange || '';
     if (exchange) name += ' · ' + exchange;
-    if (q && q.note) name += '  (' + q.note + ')';
   }
   $('#detailName').textContent = name;
 

@@ -1305,40 +1305,51 @@ async function spbQuote(ticker) {
 }
 
 /**
- * Полная котировка СПБ: если сделок на СПБ нет (выходной/начало дня),
- * цена берётся с МосБиржи (рос. бумаги) или Yahoo (иностранные) —
- * та же бумага, помечается priceSource.
+ * Полная котировка СПБ.
+ *
+ * Иностранные бумаги СПБ (eqf) не торгуются (торги остановлены): СПБ-цены
+ * для них — замороженный архив, поэтому СПБ-данные для них не используем
+ * вовсе. Отдаём ту же бумагу с Yahoo и помечаем resolved = обычный тикер
+ * (SPB:AAPL → AAPL): интерфейс заменит тикер в списке, и не будет ни
+ * «СПБ Биржи» с ценами Yahoo, ни двух одинаковых Apple.
+ *
+ * Российские бумаги СПБ — живая площадка; если сегодня сделок ещё не было
+ * (выходной/начало дня), цена берётся с МосБиржи, площадка в ответе — честно
+ * МосБиржа, без пояснительных записок.
  */
 async function spbQuoteFull(ticker) {
   const base = await spbQuote(ticker);
+
+  if (base.kind !== 'rus') {
+    try {
+      const yq = await yahooQuote(ticker);
+      return {
+        ...yq,
+        symbol: 'SPB:' + ticker,
+        resolved: ticker,
+        alias: 'SPB:' + ticker,
+        aliasLabel: 'иностранные бумаги на СПБ не торгуются — та же бумага на Yahoo',
+      };
+    } catch {
+      return { ...base, unavailable: true, exchange: 'Yahoo Finance' };
+    }
+  }
+
   if (base.price != null) {
     base.spark = await spbFallbackSpark(ticker, base.kind).catch(() => base.spark);
     base.sparkHour = await spbFallbackSparkHour(ticker, base.kind).catch(() => []);
     base.spark4h = await spbFallbackSpark4h(ticker, base.kind).catch(() => []);
     return base;
   }
+
   try {
-    if (base.kind === 'rus') {
-      const mq = await moexQuote(ticker);
-      return {
-        ...mq,
-        symbol: 'SPB:' + ticker,
-        source: 'SPB',
-        priceSource: 'MOEX',
-        exchange: 'СПБ Биржа',
-        name: base.name,
-        fullName: base.fullName,
-        note: 'На СПБ сделок нет — показаны данные МосБиржи',
-      };
-    }
-    const yq = await yahooQuote(ticker);
+    const mq = await moexQuote(ticker);
     return {
-      ...yq,
+      ...mq,
       symbol: 'SPB:' + ticker,
-      source: 'SPB',
-      priceSource: 'YF',
-      exchange: 'СПБ Биржа',
-      note: 'На СПБ сделок нет — показаны данные Yahoo',
+      exchange: mq.exchange || 'МосБиржа',
+      name: base.name || mq.name,
+      fullName: base.fullName || mq.fullName,
     };
   } catch {
     return base;
