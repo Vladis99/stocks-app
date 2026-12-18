@@ -53,6 +53,16 @@ function splitSymbol(raw) {
   return { source: null, ticker: String(raw).toUpperCase(), display: String(raw).toUpperCase() };
 }
 
+/**
+ * Плашка биржи рядом с тикером. У MOEX она лишняя — биржа и так понятна
+ * по группам (акции РФ, индексы, валюта…). SPB оставляем: SPB:SBER и
+ * MOEX:SBER живут в одной группе «Акции РФ», и их надо различать.
+ */
+function sourceTag(parts) {
+  if (!parts.source || parts.source === 'MOEX') return null;
+  return el('span', 'tag src-' + parts.source.toLowerCase(), parts.source);
+}
+
 /* ---------- Форматирование ---------- */
 
 const nfCache = new Map();
@@ -931,7 +941,8 @@ function cellFor(col, symbol, q, parts) {
       const td = el('td', 'col-symbol');
       td.appendChild(logoChip(symbol));
       td.appendChild(el('span', 'sym', parts.display));
-      if (parts.source) td.appendChild(el('span', 'tag src-' + parts.source.toLowerCase(), parts.source));
+      const tg = sourceTag(parts);
+      if (tg) td.appendChild(tg);
       return td;
     }
     if (key === 'name') {
@@ -949,7 +960,8 @@ function cellFor(col, symbol, q, parts) {
       const td = el('td', 'col-symbol');
       td.appendChild(logoChip(symbol));
       td.appendChild(el('span', 'sym', parts.display));
-      if (parts.source) td.appendChild(el('span', 'tag src-' + parts.source.toLowerCase(), parts.source));
+      const tg = sourceTag(parts);
+      if (tg) td.appendChild(tg);
       return td;
     }
     case 'name':
@@ -1339,7 +1351,8 @@ function renderSuggest(items) {
       const parts = splitSymbol(it.symbol);
       const li = el('li');
       const symSpan = el('span', 'sug-sym', parts.display);
-      if (parts.source) symSpan.appendChild(el('span', 'tag src-' + parts.source.toLowerCase(), parts.source));
+      const st = sourceTag(parts);
+      if (st) symSpan.appendChild(st);
       li.appendChild(symSpan);
       li.appendChild(el('span', 'sug-name', it.name || ''));
       if (it.exchange) li.appendChild(el('span', 'sug-exch', it.exchange));
