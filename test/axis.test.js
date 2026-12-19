@@ -18,13 +18,29 @@ function dailyTwoWeeks() {
   return ts;
 }
 
-test('выходные сжимаются до ~1.3 шага будней', () => {
+test('все соседние свечи на одинаковом расстоянии — без дыр и слипания', () => {
   const ts = dailyTwoWeeks();
   const a = buildTimeAxis(ts, 0, ts.length, pad, iw);
   const weekday = a.X(ts[1]) - a.X(ts[0]);
   const weekend = a.X(ts[5]) - a.X(ts[4]);
-  assert.ok(weekend <= weekday * 1.35, `${weekend.toFixed(1)}px против ${weekday.toFixed(1)}px`);
-  assert.ok(weekend > weekday, 'выходной всё же чуть шире обычного дня');
+  assert.ok(Math.abs(weekend - weekday) < 0.01, `${weekend.toFixed(2)}px против ${weekday.toFixed(2)}px`);
+  for (let i = 1; i < ts.length; i++) {
+    const d = a.X(ts[i]) - a.X(ts[i - 1]);
+    assert.ok(Math.abs(d - weekday) < 0.01, `шаг ${i}: ${d.toFixed(2)}px`);
+  }
+});
+
+test('нерегулярные 4Ч-метки (3ч, 5ч, 8ч) тоже дают равный шаг', () => {
+  const H = 3600000;
+  const ts = [0, 3 * H, 7 * H, 15 * H, 23 * H, 26 * H, 34 * H];
+  const a = buildTimeAxis(ts, 0, ts.length, pad, iw);
+  const d0 = a.X(ts[1]) - a.X(ts[0]);
+  for (let i = 1; i < ts.length; i++) {
+    assert.ok(Math.abs((a.X(ts[i]) - a.X(ts[i - 1])) - d0) < 0.01);
+  }
+  /* обратное преобразование внутри слота всё ещё даёт реальное время */
+  const mid = (ts[2] + ts[3]) / 2;
+  assert.ok(Math.abs(a.invX(a.X(mid)) - mid) < 1000);
 });
 
 test('X монотонна по времени', () => {

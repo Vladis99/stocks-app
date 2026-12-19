@@ -2209,7 +2209,7 @@ function renderChart() {
   ctx.clearRect(0, 0, W, H);
 
   const iw = W - pad.l - pad.r;
-  /* ось со сжатием разрывов: сжатие по полной истории, окно — видимый диапазон */
+  /* ось с равномерным шагом свечей (без дыр и слипания), время — для линий/ховера */
   const axis = buildTimeAxis(full.map((p) => p[0]), i0, i1, pad, iw);
   const X = axis.X;
   const invX = axis.invX;

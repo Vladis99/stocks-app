@@ -1,8 +1,17 @@
 /**
- * Ось времени графика со сжатием «мёртвых» периодов.
- * Сжатие считается по ПОЛНОЙ истории, окно [i0, i1] лишь выбирает
- * видимый диапазон — поэтому при зуме линии и якоря не «уезжают»
- * относительно свечей. Чистая функция: ни DOM, ни состояния.
+ * Ось времени графика с РАВНОМЕРНЫМ шагом между соседними свечами.
+ *
+ * Раньше ось сжимала «мёртвые» периоды по реальному времени (шаг = min(dt, 1.3×медианы)):
+ * из-за нерегулярных меток свечей (4Ч-бар может начинаться в 03:00, 07:00, 10:00…)
+ * соседние свечи то слипались (интервал 1–3 ч), то между ними появлялись дыры
+ * (ночь/выходные). Теперь X-координата свечи — её порядковый номер: все соседние
+ * свечи всегда на одинаковом расстоянии. Время в пиксели и обратно пересчитывается
+ * линейной интерполяцией внутри слота между соседними метками, поэтому линии,
+ * уровни, измерения и ховер продолжают жить в реальном времени.
+ *
+ * Ось считается по ПОЛНОЙ истории, окно [i0, i1] лишь выбирает видимый диапазон —
+ * при зуме свечи и якоря не «уезжают» относительно друг друга.
+ * Чистая функция: ни DOM, ни состояния.
  */
 (function (root, factory) {
   const api = factory();
@@ -25,59 +34,49 @@
       const X0 = () => pad.l + iw / 2;
       return { X: X0, invX: () => allTs[0] || 0, t0: allTs[0] || 0, t1: allTs[0] || 0, tLast: allTs[0] || 0 };
     }
-    const deltas = [];
-    for (let i = 1; i < n; i++) {
-      const d = allTs[i] - allTs[i - 1];
-      if (d > 0) deltas.push(d);
-    }
-    deltas.sort((a, b) => a - b);
-    const medStep = deltas.length ? deltas[Math.floor(deltas.length / 2)] : 86400000;
-    const gapCap = Math.max(1, medStep * 1.3);
-    const comp = new Array(n);
-    comp[0] = 0;
-    for (let i = 1; i < n; i++) {
-      comp[i] = comp[i - 1] + Math.min(allTs[i] - allTs[i - 1], gapCap);
-    }
-    const slopeAt = (i) => {
-      if (i + 1 < n) return (comp[i + 1] - comp[i]) / ((allTs[i + 1] - allTs[i]) || 1);
-      if (i > 0) return (comp[i] - comp[i - 1]) / ((allTs[i] - allTs[i - 1]) || 1);
-      return 1;
+
+    /* безопасный шаг времени около индекса i (для продолжения оси за края данных) */
+    const stepAt = (i) => {
+      if (i + 1 < n && allTs[i + 1] > allTs[i]) return allTs[i + 1] - allTs[i];
+      if (i > 0 && allTs[i] > allTs[i - 1]) return allTs[i] - allTs[i - 1];
+      return 86400000;
     };
-    const compAt = (t) => {
+
+    /* время -> индексная координата (бар i стоит в координате i) */
+    const coordAt = (t) => {
       /* до начала данных — линейное продолжение ВЛЕВО, а не обрезка в 0:
          якорь линии/измерения из более старого периода не должен
          схлопываться в левый край (X = pad.l) и «приклеиваться» к нему */
-      if (t <= allTs[0]) return (t - allTs[0]) * slopeAt(0);
-      if (t >= allTs[n - 1]) return comp[n - 1] + (t - allTs[n - 1]) * slopeAt(n - 1);
+      if (t <= allTs[0]) return (t - allTs[0]) / stepAt(0);
+      if (t >= allTs[n - 1]) return (n - 1) + (t - allTs[n - 1]) / stepAt(n - 1);
       let lo = 0, hi = n - 1;
       while (hi - lo > 1) {
         const mid = (lo + hi) >> 1;
         if (allTs[mid] <= t) lo = mid; else hi = mid;
       }
-      return comp[lo] + ((t - allTs[lo]) / ((allTs[hi] - allTs[lo]) || 1)) * (comp[hi] - comp[lo]);
+      return lo + ((t - allTs[lo]) / ((allTs[hi] - allTs[lo]) || 1));
     };
+
+    /* индексная координата -> реальное время */
     const timeAt = (c) => {
-      if (c <= comp[0]) return allTs[0] + c / (slopeAt(0) || 1);
-      if (c >= comp[n - 1]) return allTs[n - 1] + (c - comp[n - 1]) / (slopeAt(n - 1) || 1);
-      let lo = 0, hi = n - 1;
-      while (hi - lo > 1) {
-        const mid = (lo + hi) >> 1;
-        if (comp[mid] <= c) lo = mid; else hi = mid;
-      }
-      return allTs[lo] + ((c - comp[lo]) / ((comp[hi] - comp[lo]) || 1)) * (allTs[hi] - allTs[lo]);
+      if (c <= 0) return allTs[0] + c * stepAt(0);
+      if (c >= n - 1) return allTs[n - 1] + (c - (n - 1)) * stepAt(n - 1);
+      const lo = Math.floor(c);
+      const frac = c - lo;
+      return allTs[lo] + frac * (allTs[lo + 1] - allTs[lo]);
     };
 
     const first = Math.max(0, Math.min(i0, n - 1));
     const lastIdx = Math.max(first, Math.min(i1, n) - 1);
-    const c0 = comp[first];
-    const cSpan = Math.max(1, comp[lastIdx] - c0) * 1.15; /* +15% воздуха справа */
+    const c0 = first;
+    const cSpan = Math.max(1, lastIdx - first) * 1.15; /* +15% воздуха справа */
     const xAt = (c) => pad.l + ((c - c0) / cSpan) * iw;
 
     return {
-      X: (t) => xAt(compAt(t)),
+      X: (t) => xAt(coordAt(t)),
       invX: (px) => timeAt(c0 + ((px - pad.l) / iw) * cSpan),
       t0: allTs[first],
-      t1: allTs[lastIdx] + (cSpan - (comp[lastIdx] - c0)) / (slopeAt(lastIdx) || 1),
+      t1: timeAt(c0 + cSpan),
       tLast: allTs[lastIdx],
     };
   }

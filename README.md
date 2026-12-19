@@ -12,7 +12,7 @@
 A dependency-free market dashboard for three sources — **Moscow Exchange (MOEX ISS), SPB Exchange and Yahoo Finance** — in one watchlist.
 
 - **Watchlist** with automatic grouping (indices, RU/US/Asia equities, FX, commodities, crypto), sortable columns and per-group auto-refresh with pause.
-- **Canvas charts** without any charting library: candlesticks or line, intraday to yearly ranges, EMA/RSI/MACD/volume panels, time axis that compresses market gaps.
+- **Canvas charts** without any charting library: candlesticks or line, intraday to yearly ranges, EMA/RSI/MACD/volume panels, evenly spaced candles (no session holes or glued bars).
 - **Drawing tools**: trend lines and horizontal levels, dragged by endpoints or body, persisted per ticker.
 - **Smart symbol input**: type `SBER` or `AAPL` — the server picks the exchange (Yahoo → MOEX → SPB), with explicit `MOEX:` / `SPB:` prefixes, Russian-language search and aliases such as `BRENT` → `BZ=F`.
 
@@ -294,10 +294,10 @@ stocks-app/
 │   └── lib/           # ЧИСТАЯ логика (без DOM), тестируется в Node
 │       ├── indicators.js  # EMA, SMA, ATR, RSI(14), MACD
 │       ├── divergence.js  # пивоты и дивергенции цены/RSI
-│       ├── axis.js        # ось времени со сжатием разрывов (инвариантна к зуму)
+│       ├── axis.js        # равномерный шаг свечей; время ↔ пиксели (инвариантна к зуму)
 │       ├── drawing.js     # геометрия линий: хит-тест, перетаскивание
 │       └── alerts.js      # условия срабатывания алертов (выше/ниже/пересечение)
-├── test/              # npm test — node:test, 56 проверок
+├── test/              # npm test — node:test, 57 проверок
 ├── docs/
 │   ├── assets/        # скриншоты для README
 │   ├── notifications.md  # сценарии и архитектура уведомлений
@@ -308,8 +308,8 @@ stocks-app/
 └── README.md
 ```
 
-**Тесты:** `npm test` — проверяют индикаторы (эталон Уайлдера), ось (сжатие,
-инвариантность к зуму), геометрию линий (якоря/уровни/перетаскивание),
+**Тесты:** `npm test` — проверяют индикаторы (эталон Уайлдера), ось (равный шаг
+свечей без дыр и слипания, обратимость, инвариантность к зуму), геометрию линий (якоря/уровни/перетаскивание),
 алерты (все три типа) и загрузку приложения (модули → app.js).
 
 ## Как это работает
