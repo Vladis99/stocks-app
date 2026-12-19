@@ -284,7 +284,7 @@ const state = {
   searchSeq: 0,
 };
 
-const hover = { idx: null };
+const hover = { idx: null, x: null, y: null };
 const drag = { symbol: null };
 const colDrag = { key: null };
 
@@ -2870,27 +2870,73 @@ function renderChart() {
 
   state.chartGeom = { pts, X, invX, Yp, pad, W, H, priceTop, priceH, barW, iw, t0, min, max };
 
-  /* ховер */
-  if (hover.idx != null && hover.idx < pts.length) {
+  /* перекрестие по курсору (как в TradingView): вертикаль через все панели
+     с датой на нижней оси и горизонталь с ценой на шкале — в панели цены */
+  if (hover.idx != null && hover.idx < pts.length && hover.x != null && hover.y != null) {
     const p = pts[hover.idx];
-    const x = X(p[0]);
-    const y = Yp(p[1]);
-    ctx.setLineDash([3, 3]);
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.4)';
+    const dotX = X(p[0]);
+    const dotY = Yp(p[1]);
+    const cx = Math.min(Math.max(hover.x, pad.l), W - pad.r);
+    const cy = hover.y;
+    const inPrice = cy >= priceTop && cy <= priceTop + priceH;
+
+    ctx.save();
+    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = 'rgba(203, 213, 225, 0.55)';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(x, pad.t);
-    ctx.lineTo(x, H - pad.b);
+    ctx.moveTo(cx, priceTop);
+    ctx.lineTo(cx, H - pad.b);
     ctx.stroke();
+    if (inPrice) {
+      ctx.beginPath();
+      ctx.moveTo(pad.l, cy);
+      ctx.lineTo(W - pad.r, cy);
+      ctx.stroke();
+    }
     ctx.setLineDash([]);
+
+    /* ценник перекрестия на шкале цены (слева) */
+    if (inPrice) {
+      const priceAt = max - ((cy - priceTop) / priceH) * (max - min);
+      const plabel = numShort(priceAt);
+      ctx.font = 'bold 11px system-ui, sans-serif';
+      const pw = Math.min(ctx.measureText(plabel).width + 10, pad.l - 8);
+      const pLeft = pad.l - pw - 2;
+      roundRect(ctx, pLeft, cy - 9, pw, 18, 4);
+      ctx.fillStyle = '#cbd5e1';
+      ctx.fill();
+      ctx.fillStyle = '#0b0f17';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(plabel, pLeft + pw / 2, cy);
+    }
+
+    /* дата перекрестия на оси времени (снизу) */
+    const tlabel = fmtTick(invX(cx));
+    ctx.font = 'bold 11px system-ui, sans-serif';
+    const dw = ctx.measureText(tlabel).width + 12;
+    let dx = cx - dw / 2;
+    dx = Math.max(pad.l, Math.min(dx, W - pad.r - dw));
+    const dTop = H - pad.b + 4;
+    roundRect(ctx, dx, dTop, dw, 18, 4);
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fill();
+    ctx.fillStyle = '#0b0f17';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(tlabel, dx + dw / 2, dTop + 9);
+    ctx.restore();
+
+    /* точка на ближайшей свече */
     ctx.fillStyle = '#e7ecf3';
     ctx.beginPath();
-    ctx.arc(x, y, 3.5, 0, Math.PI * 2);
+    ctx.arc(dotX, dotY, 3.5, 0, Math.PI * 2);
     ctx.fill();
     ctx.strokeStyle = '#0b0f17';
     ctx.lineWidth = 1.5;
     ctx.stroke();
-    showTooltip(p, x, y);
+    showTooltip(p, dotX, dotY);
   } else {
     hideTooltip();
   }
@@ -4266,6 +4312,8 @@ function bindEvents() {
       canvas.style.cursor = ax === 'price' ? 'ns-resize' : 'ew-resize';
       if (hover.idx != null || state.drawCursor) {
         hover.idx = null;
+        hover.x = null;
+        hover.y = null;
         state.drawCursor = null;
         renderChart();
       }
@@ -4285,11 +4333,15 @@ function bindEvents() {
       if (d < bestD) { bestD = d; best = i; }
     }
     hover.idx = best;
+    hover.x = mx;
+    hover.y = my;
     if (state.drawTool) state.drawCursor = geomToData(g, mx, my);
     renderChart();
   });
   canvas.addEventListener('mouseleave', () => {
     hover.idx = null;
+    hover.x = null;
+    hover.y = null;
     state.drawCursor = null;
     canvas.style.cursor = 'crosshair';
     if (state.chartGeom) renderChart();
