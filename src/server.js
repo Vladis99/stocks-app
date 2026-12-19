@@ -350,16 +350,19 @@ function aggregate4h(points) {
   let anchor = null;
   let prevTs = null;
   for (const p of points) {
-    /* разрыв в данные (ночь, выходные) — начинается новая сессия */
-    if (anchor == null || p[0] - prevTs > B) anchor = p[0];
+    /* разрыв в данные (ночь, выходные) — начинается новая сессия;
+       её первый бар всегда открывает новую свечу, даже если номер бакета
+       снова 0 (иначе короткая прошлая сессия склеивалась бы со следующей) */
+    let newSession = false;
+    if (anchor == null || p[0] - prevTs > B) { anchor = p[0]; newSession = true; }
     const k = Math.floor((p[0] - anchor) / B);
     prevTs = p[0];
-    if (cur && k === key) {
+    if (!newSession && cur && k === key) {
       cur[1] = p[1]; /* close последней свечи бакета */
       cur[2] = (cur[2] != null ? cur[2] : 0) + (p[2] != null ? p[2] : 0);
       if (p[3] != null) cur[3] = cur[3] != null ? cur[3] : p[3];
-      if (p[4] != null) cur[4] = Math.max(cur[4] != null ? cur[4] : p[4], p[4]);
-      if (p[5] != null) cur[5] = Math.min(cur[5] != null ? cur[5] : p[5], p[5]);
+      if (p[4] != null) cur[4] = cur[4] != null ? Math.max(cur[4], p[4]) : p[4];
+      if (p[5] != null) cur[5] = cur[5] != null ? Math.min(cur[5], p[5]) : p[5];
     } else {
       if (cur) out.push(cur);
       key = k;
