@@ -104,8 +104,10 @@ function numFull(v) {
 /* ================= Состояние ================= */
 
 const DEFAULT_SYMBOLS = ['AAPL', 'NVDA', 'MOEX:IMOEX', 'MOEX:SBER', 'MOEX:GAZP', 'BABA', '0700.HK', 'BTC-USD', 'BR1!', 'MX1!', 'USD000UTSTOM', 'CNYRUB_TOM'];
-const POPULAR = ['AAPL', 'NVDA', 'MOEX:IMOEX', 'MOEX:SBER', 'MOEX:GAZP', 'SPB:TSLA', 'BABA', '0700.HK', '000001.SS', 'MX1!', 'BR1!', 'USD000UTSTOM', 'CNYRUB_TOM', 'EURUSD=X', 'USDCNY=X', 'BTC-USD', 'ETH-USD', 'BZ=F', 'GC=F'];
+const SUGGESTED_SYMBOLS = ['SPY', 'MSFT', 'TSLA', 'MOEX:YDEX', 'GC=F'];
+const POPULAR = ['AAPL', 'NVDA', 'MSFT', 'TSLA', 'SPY', 'MOEX:IMOEX', 'MOEX:SBER', 'MOEX:GAZP', 'MOEX:YDEX', 'SPB:TSLA', 'BABA', '0700.HK', '000001.SS', 'MX1!', 'BR1!', 'USD000UTSTOM', 'CNYRUB_TOM', 'EURUSD=X', 'USDCNY=X', 'BTC-USD', 'ETH-USD', 'BZ=F', 'GC=F'];
 const LS_SYMBOLS = 'stocks-app.watchlist.v1';
+const LS_WATCHLIST_REV = 'stocks-app.watchlist.rev';
 const LS_INTERVAL = 'stocks-app.interval.v1';
 const LS_INDICATORS = 'stocks-app.indicators.v1';
 const LS_CHART_STYLE = 'stocks-app.chartstyle.v1';
@@ -235,7 +237,6 @@ const FBMA = {
 };
 
 /* RSI: период 14, жёлтая MA по RSI — 14 (как в индикаторе RSI на TradingView) */
-const RSI_MA_PERIOD = 14;
 
 const state = {
   symbols: null,
@@ -1927,26 +1928,36 @@ function upColor(r) {
   return pts[pts.length - 1][1] >= pts[0][1] ? '#22c55e' : '#ef4444';
 }
 
+/** Год для подписи: показываем, только если свеча не из текущего года. */
+function yearSuffix(d) {
+  return d.getFullYear() !== new Date().getFullYear() ? ` ${d.getFullYear()}` : '';
+}
+
 function fmtTick(ts) {
   const d = new Date(ts);
+  const ys = yearSuffix(d);
   if (state.range === '1d') {
-    return d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+    const time = d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+    return ys ? d.toLocaleDateString('ru-RU', { day: '2-digit', month: 'short' }) + ys + ' ' + time : time;
   }
   if (state.range === '4h' || state.range === '1h') {
-    return d.toLocaleDateString('ru-RU', { day: '2-digit', month: 'short' })
+    return d.toLocaleDateString('ru-RU', { day: '2-digit', month: 'short' }) + ys
       + ' ' + d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
   }
-  if (state.range === '5y') return d.toLocaleDateString('ru-RU', { month: 'short', year: '2-digit' });
-  return d.toLocaleDateString('ru-RU', { day: '2-digit', month: 'short' });
+  if (state.range === '5y') return d.toLocaleDateString('ru-RU', { month: 'short' }) + ' ' + d.getFullYear();
+  return d.toLocaleDateString('ru-RU', { day: '2-digit', month: 'short' }) + ys;
 }
 
 function fmtFullTick(ts) {
   const d = new Date(ts);
-  const date = d.toLocaleDateString('ru-RU', { day: '2-digit', month: 'long' });
+  const ys = yearSuffix(d);
+  const showYear = !!ys || state.range === '5y';
+  const date = d.toLocaleDateString('ru-RU', { day: '2-digit', month: 'long' })
+    + (showYear ? ` ${d.getFullYear()}` : '');
   if (state.range === '1d' || state.range === '1h' || state.range === '4h') {
     return `${date}, ${d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}`;
   }
-  return date + (state.range === '5y' ? ' ' + d.getFullYear() : '');
+  return date;
 }
 
 /** Высота .chart-wrap, если её задаёт flex-раскладка (десктопная правая
@@ -2097,23 +2108,6 @@ function expandViewToDrawings() {
   renderChart();
 }
 
-/** SMA по ряду с пропусками (null): окно из `period` подряд идущих
- *  непустых значений; пока в окне есть дыра — результат null. */
-function smaNullable(arr, period) {
-  const out = new Array(arr.length).fill(null);
-  if (!arr || !period) return out;
-  let sum = 0, cnt = 0;
-  for (let i = 0; i < arr.length; i++) {
-    if (arr[i] != null) { sum += arr[i]; cnt++; }
-    if (i >= period) {
-      const old = arr[i - period];
-      if (old != null) { sum -= old; cnt--; }
-    }
-    if (i >= period - 1 && cnt === period) out[i] = sum / period;
-  }
-  return out;
-}
-
 function renderChart() {
   const r = state.lastChart;
   const wrap = $('#chartWrap');
@@ -2168,8 +2162,6 @@ function renderChart() {
   const fbSmaF = fbmaOn ? calcSMA(closesFull, FBMA.sma) : null;
   const atrF = fbmaOn ? calcATR(full, FBMA.atr) : null;
   const rsiF = ind.rsi ? calcRSI(closesFull, 14) : null;
-  /* жёлтая линия на RSI — его скользящая (MA 14, как в индикаторе RSI TradingView) */
-  const rsiMaF = rsiF ? smaNullable(rsiF, RSI_MA_PERIOD) : null;
   const macdF = ind.macd ? calcMACD(closesFull, 12, 26, 9) : null;
   const cut = (arr) => (arr ? arr.slice(i0, i1) : null);
   const ema20 = cut(ema20F);
@@ -2180,7 +2172,6 @@ function renderChart() {
   const fbEmas = fbEmaF ? fbEmaF.map(cut) : null;
   const fbSma = cut(fbSmaF);
   const rsi = cut(rsiF);
-  const rsiMa = cut(rsiMaF);
   /* дивергенции цены и RSI: цена идёт дальше, импульс — нет.
      Считаются по видимому окну, показываем не больше трёх последних. */
   const divergences = (rsi && pts.length > 20)
@@ -2726,11 +2717,8 @@ function renderChart() {
        зоны 30/70, чтобы границы были видны. */
     let dMin = Infinity, dMax = -Infinity;
     for (let i = 0; i < rsi.length; i++) {
-      for (const arr of [rsi, rsiMa]) {
-        if (!arr) continue;
-        const v = arr[i];
-        if (v != null) { if (v < dMin) dMin = v; if (v > dMax) dMax = v; }
-      }
+      const v = rsi[i];
+      if (v != null) { if (v < dMin) dMin = v; if (v > dMax) dMax = v; }
     }
     let lo = 0, hi = 100;
     if (Number.isFinite(dMin)) {
@@ -2770,15 +2758,13 @@ function renderChart() {
       ctx.fillText(String(lvl), W - pad.r + 6, y);
     }
 
-    /* линии RSI (фиолетовая) и её MA 14 (жёлтая) — тонкие */
+    /* линия RSI (фиолетовая) — тонкая */
     seriesLine(ctx, rsi, pts, X, Yr, '#a78bfa', 1.4);
-    if (rsiMa) seriesLine(ctx, rsiMa, pts, X, Yr, '#facc15', 1.2);
 
-    /* заголовок панели: RSI 14  <значение>  <MA> — цветом линий */
-    let lastRsi = null, lastMa = null;
-    for (let i = rsi.length - 1; i >= 0 && (lastRsi == null || lastMa == null); i--) {
-      if (lastRsi == null && rsi[i] != null) lastRsi = rsi[i];
-      if (lastMa == null && rsiMa && rsiMa[i] != null) lastMa = rsiMa[i];
+    /* заголовок панели: RSI 14  <значение> */
+    let lastRsi = null;
+    for (let i = rsi.length - 1; i >= 0; i--) {
+      if (rsi[i] != null) { lastRsi = rsi[i]; break; }
     }
     ctx.font = '10px system-ui, sans-serif';
     ctx.textAlign = 'left';
@@ -2789,13 +2775,7 @@ function renderChart() {
     lx += ctx.measureText('RSI 14').width + 8;
     if (lastRsi != null) {
       ctx.fillStyle = '#c084fc';
-      const txt = lastRsi.toFixed(2);
-      ctx.fillText(txt, lx, paneY + 4);
-      lx += ctx.measureText(txt).width + 8;
-    }
-    if (lastMa != null) {
-      ctx.fillStyle = '#facc15';
-      ctx.fillText(lastMa.toFixed(2), lx, paneY + 4);
+      ctx.fillText(lastRsi.toFixed(2), lx, paneY + 4);
     }
 
     /* дивергенции: пунктир по RSI + подпись, на ценовой панели — вторая половина */
@@ -4650,6 +4630,15 @@ function init() {
   /* миграция: Yahoo давно не транслирует МосБиржу — тикеры вида SBER.ME
      заменяем на код без суффикса, дальше авто-резолв подберёт МосБиржу */
   symbols = symbols.map((s) => String(s).replace(/\.ME$/i, ''));
+  /* одноразовое пополнение списка новыми подходящими тикерами (не перетирает
+     ручные правки: добавляем только отсутствующие, флаг в localStorage) */
+  if (Number(loadLS(LS_WATCHLIST_REV, 0)) < 2) {
+    for (const s of SUGGESTED_SYMBOLS) {
+      if (!symbols.includes(s)) symbols.push(s);
+    }
+    saveLS(LS_WATCHLIST_REV, 2);
+    saveLS(LS_SYMBOLS, symbols);
+  }
   state.symbols = symbols;
 
   let iv = Number(loadLS(LS_INTERVAL, 15));

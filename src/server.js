@@ -1767,9 +1767,13 @@ function sendText(res, code, text) {
 
 /* ================================================================
  *  Логотипы тикеров
- *  Берём из публичных источников без ключа (Financial Modeling Prep,
- *  CompaniesMarketCap). Там, где логотипа нет (например, российские бумаги),
- *  отдаём 404 — интерфейс рисует монограмму из первых букв.
+ *  Источники (все публичные, без ключа):
+ *    • иконки-эмодзи (Iconify/Twemoji) — нефть, золото, валюты;
+ *    • CoinGecko — биткоин/эфир;
+ *    • Google favicon по домену компании — российские акции, индексы,
+ *      гонконгские/китайские бумаги (Сбер, Газпром, IMOEX, Tencent…);
+ *    • CompaniesMarketCap и Financial Modeling Prep — акции США.
+ *  Если ничего не нашлось — 404, интерфейс рисует монограмму из букв.
  *  Все картинки кэшируются в памяти и отдаются с нашего домена, поэтому
  *  браузер не ходит к третьим лицам и не упирается в CORS.
  * ================================================================ */
@@ -1778,13 +1782,55 @@ const logoCache = new Map(); /* key -> { at, type, buf } | { at, miss } */
 const LOGO_TTL = 24 * 3600_000;
 const LOGO_MISS_TTL = 3600_000;
 
-/** Бинарный GET (для картинок) — в отличие от getJSON не парсит тело. */
-function getBinary(url, timeoutMs) {
+/* Домены для favicon (тикер без префикса биржи -> сайт компании/биржи). */
+const LOGO_DOMAINS = {
+  /* российские акции (MOEX / SPB) */
+  SBER: 'sberbank.ru', GAZP: 'gazprom.ru', LKOH: 'lukoil.ru', GMKN: 'nornickel.ru',
+  ROSN: 'rosneft.ru', YDEX: 'ya.ru', T: 'tbank.ru', VTBR: 'vtb.ru', MTSS: 'mts.ru',
+  MGNT: 'magnit.ru', CHMF: 'severstal.com', PLZL: 'polyus.com', SNGS: 'surgutneftegas.ru',
+  SNGSP: 'surgutneftegas.ru', NVTK: 'novatek.ru', AFLT: 'aeroflot.ru', LSRG: 'lsrgroup.ru',
+  MOEX: 'moex.com', IMOEX: 'moex.com', RTSI: 'moex.com', MCFTR: 'moex.com', IMOEX2: 'moex.com',
+  'MX1!': 'moex.com',
+  /* Гонконг / Китай / США и индексы */
+  '0700.HK': 'tencent.com', '9988.HK': 'alibaba.com', BABA: 'alibaba.com',
+  '^GSPC': 'spglobal.com', SPX: 'spglobal.com', US500: 'spglobal.com',
+  '^NDX': 'nasdaq.com', NDX: 'nasdaq.com', US100: 'nasdaq.com', '^IXIC': 'nasdaq.com',
+  '^DJI': 'dowjones.com', DJI: 'dowjones.com', US30: 'dowjones.com',
+  '^HSI': 'hsi.com.hk', HSI: 'hsi.com.hk', 'HSI1!': 'hsi.com.hk',
+  '^GDAXI': 'deutsche-boerse.com', DAX: 'deutsche-boerse.com', DE40: 'deutsche-boerse.com',
+  '^FTSE': 'lseg.com', FTSE: 'lseg.com', UK100: 'lseg.com',
+  '^VIX': 'cboe.com', VIX: 'cboe.com',
+};
+
+/* Иконки Iconify (Twemoji) для инструментов без корпоративного логотипа. */
+const LOGO_ICONS = {
+  'BR1!': 'oil-drum', 'BZ=F': 'oil-drum', BRENT: 'oil-drum', BRENTOIL: 'oil-drum',
+  UKOIL: 'oil-drum', 'CL=F': 'oil-drum', WTI: 'oil-drum', USOIL: 'oil-drum',
+  'GC=F': 'coin', GOLD: 'coin', XAUUSD: 'coin',
+  USD000UTSTOM: 'dollar-banknote', USDRUB_TOM: 'dollar-banknote', USDRUBF: 'dollar-banknote',
+  USDRUB: 'dollar-banknote', 'EURUSD=X': 'euro-banknote', EURUSD: 'euro-banknote',
+  CNYRUB_TOM: 'yen-banknote', CNYRUB: 'yen-banknote', 'USDCNY=X': 'dollar-banknote',
+};
+
+/* Крипта: прямые ссылки CoinGecko (без API-ключа). */
+const LOGO_COINS = {
+  'BTC-USD': 'https://assets.coingecko.com/coins/images/1/small/bitcoin.png',
+  'ETH-USD': 'https://assets.coingecko.com/coins/images/279/small/ethereum.png',
+};
+
+/** Бинарный GET (для картинок): следует за редиректами (Google favicon → gstatic). */
+function getBinary(url, timeoutMs, redirectsLeft = 3) {
   return new Promise((resolve, reject) => {
     const req = https.request(
       new URL(url),
       { headers: { 'User-Agent': 'Mozilla/5.0 (stocks-app)' }, timeout: timeoutMs },
       (res) => {
+        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirectsLeft > 0) {
+          res.resume();
+          const next = new URL(res.headers.location, url).toString();
+          getBinary(next, timeoutMs, redirectsLeft - 1).then(resolve, reject);
+          return;
+        }
         if (res.statusCode !== 200) { res.resume(); reject(new Error(`HTTP ${res.statusCode}`)); return; }
         const chunks = [];
         res.on('data', (c) => chunks.push(c));
@@ -1807,20 +1853,20 @@ async function logoFor(raw) {
   }
 
   const base = key.replace(/^(MOEX|SPB):/, '');
-  /* у фьючерсов, индексов и валютных пар логотипов не бывает */
-  if (/[=^]/.test(base)) {
-    logoCache.set(key, { at: Date.now(), miss: true });
-    return null;
-  }
-
-  const attempts = [
-    `https://financialmodelingprep.com/image-stock/${encodeURIComponent(base)}.png`,
-    `https://companiesmarketcap.com/img/company-logos/64/${encodeURIComponent(base.replace(/-USD$/, ''))}.png`,
-  ];
+  const attempts = [];
+  const icon = LOGO_ICONS[base];
+  if (icon) attempts.push(`https://api.iconify.design/twemoji/${icon}.svg`);
+  if (LOGO_COINS[key] || LOGO_COINS[base]) attempts.push(LOGO_COINS[key] || LOGO_COINS[base]);
+  const domain = LOGO_DOMAINS[base] || LOGO_DOMAINS[key];
+  if (domain) attempts.push(`https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=64`);
+  /* запасные источники для акций: CompaniesMarketCap (быстрее), потом FMP */
+  attempts.push(`https://companiesmarketcap.com/img/company-logos/64/${encodeURIComponent(base.replace(/-USD$/, ''))}.png`);
+  attempts.push(`https://financialmodelingprep.com/image-stock/${encodeURIComponent(base)}.png`);
   for (const url of attempts) {
     try {
       const img = await getBinary(url, 3000);
-      if (img.buf.length > 200) { /* заглушки-однопиксельники отсекаем */
+      /* только настоящие картинки: HTML-ошибки и крошечные заглушки отсекаем */
+      if (img.type && img.type.startsWith('image/') && img.buf.length > 60) {
         const data = { at: Date.now(), type: img.type || 'image/png', buf: img.buf };
         logoCache.set(key, data);
         return data;
