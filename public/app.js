@@ -2212,7 +2212,7 @@ function renderChart() {
   /* горизонтальный профиль объёма по видимому окну (VPVR); вместе с
      «скрыть рисунки» прячем наложения поверх цены, как EMA/FBMA */
   const vprofile = !!ind.vprofile && !overlaysHidden
-    ? calcVolumeProfile(pts, { rows: 24, valueArea: 0.7 })
+    ? calcVolumeProfile(pts, { rows: 32, valueArea: 0.7 })
     : null;
 
   /* раскладка панелей */
@@ -2391,7 +2391,10 @@ function renderChart() {
      Зелёный — свечи роста, красный — падения; ярче зона стоимости (70%),
      максимальный уровень (POC) — янтарный пунктир с подписью. */
   if (vprofile) {
-    const profW = Math.max(64, Math.min(Math.round(iw * 0.28), 240));
+    /* профиль компактный и прижат к правому краю ценовой панели: полосы
+       занимают ~14% ширины графика (не больше 120px) и тоньше строки,
+       чтобы между уровнями оставался воздух */
+    const profW = Math.max(42, Math.min(Math.round(iw * 0.14), 120));
     const xRight = W - pad.r;
     ctx.save();
     ctx.beginPath();
@@ -2406,8 +2409,9 @@ function renderChart() {
       const x0 = xRight - w;
       const yTop = Yp(row.high);
       const yBot = Yp(row.low);
-      const h = Math.max(1, Math.abs(yBot - yTop) - (Math.abs(yBot - yTop) > 3 ? 1 : 0));
-      const y = Math.min(yTop, yBot);
+      const rowPx = Math.abs(yBot - yTop);
+      const h = Math.max(1, rowPx * 0.55);
+      const y = (yTop + yBot) / 2 - h / 2;
       const alpha = isPoc ? 0.72 : inVA ? 0.42 : 0.16;
       const upW = w * (row.up / row.volume);
       if (upW > 0) {
