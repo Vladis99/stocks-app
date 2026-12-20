@@ -112,6 +112,7 @@ const LS_INTERVAL = 'stocks-app.interval.v1';
 const LS_INDICATORS = 'stocks-app.indicators.v1';
 const LS_CHART_STYLE = 'stocks-app.chartstyle.v1';
 const LS_DRAWINGS = 'stocks-app.drawings.v1';
+const LS_DRAWINGS_HIDDEN = 'stocks-app.drawingshidden.v1';
 const LS_RANGE = 'stocks-app.range.v1';
 const LS_ALERTS = 'stocks-app.alerts.v1';
 const LS_LEFT_W = 'stocks-app.leftwidth.v1';
@@ -277,6 +278,7 @@ const state = {
   drawDrag: null,       // перетаскивание якоря/линии/уровня/линейки
   suppressDrawClick: false, // после перетаскивания не создавать новый объект
   drawings: null,       // {lines:[], levels:[]} для текущего тикера
+  drawingsHidden: false, // скрыть все рисунки (линии, уровни, линейки), не удаляя их
   measures: [],         // измерения-линейки: [{t1,p1,t2,p2}] (сессия, не сохраняются)
   measureAnchor: null,  // первый якорь строящегося измерения
   lastHeaderPrice: null, // последняя цена в шапке — для вспышки
@@ -2023,11 +2025,32 @@ function saveDrawings() {
 }
 
 function setDrawTool(tool) {
+  /* начали рисовать при скрытых рисунках — показываем их обратно,
+     иначе новый объект было бы не видно */
+  if (tool && state.drawingsHidden) {
+    state.drawingsHidden = false;
+    saveLS(LS_DRAWINGS_HIDDEN, false);
+    updateIndicatorBar();
+  }
   state.drawTool = tool || null;
   state.drawPts = [];
   state.drawCursor = null;
   state.measureAnchor = null;
   $$('.tool-btn').forEach((b) => b.classList.toggle('active', b.dataset.tool === tool));
+  if (state.lastChart) renderChart();
+}
+
+function toggleDrawingsHidden() {
+  state.drawingsHidden = !state.drawingsHidden;
+  saveLS(LS_DRAWINGS_HIDDEN, state.drawingsHidden);
+  if (state.drawingsHidden) {
+    state.drawTool = null;
+    state.drawPts = [];
+    state.drawCursor = null;
+    state.measureAnchor = null;
+    $$('.tool-btn').forEach((b) => b.classList.remove('active'));
+  }
+  updateIndicatorBar();
   if (state.lastChart) renderChart();
 }
 
@@ -2051,6 +2074,7 @@ function axisHit(g, px, py) {
 /** Линии вне видимого окна (но в пределах загруженных данных): счётчик и
  *  индекс самой ранней из них — чтобы предложить кнопкой расширить окно. */
 function offViewInfo(pts, full) {
+  if (state.drawingsHidden) return { count: 0, earliest: null };
   const lines = (state.drawings && state.drawings.lines) || [];
   if (!lines.length || !pts.length || !full.length) return { count: 0, earliest: null };
   const visA = pts[0][0];
@@ -2087,7 +2111,7 @@ function updateOffViewHint(pts, full) {
 
 /** Клик по подсказке: расширить окно просмотра до самой ранней линии. */
 function expandViewToDrawings() {
-  if (!state.lastChart || !state.lastChart.points) return;
+  if (state.drawingsHidden || !state.lastChart || !state.lastChart.points) return;
   const full = state.lastChart.points;
   const lines = (state.drawings && state.drawings.lines) || [];
   if (!lines.length) return;
@@ -2147,10 +2171,13 @@ function renderChart() {
   const closes = pts.map((p) => p[1]);
   const ind = state.indicators;
 
-  /* FBMA включает собственный набор средних и заменяет обычные EMA/SMA */
-  const fbmaOn = !!ind.fbma;
-  const emaOn = !!ind.ema && !fbmaOn;
-  const smaOn = !!ind.sma && !fbmaOn;
+  /* FBMA включает собственный набор средних и заменяет обычные EMA/SMA;
+     в режиме «скрыть рисунки» средние не считаем и не рисуем — вернутся при показе */
+  const overlaysHidden = !!state.drawingsHidden;
+  const fbmaActive = !!ind.fbma;
+  const fbmaOn = fbmaActive && !overlaysHidden;
+  const emaOn = !!ind.ema && !fbmaActive && !overlaysHidden;
+  const smaOn = !!ind.sma && !fbmaActive && !overlaysHidden;
 
   /* индикаторы: полный расчёт, срез под окно */
   const ema20F = emaOn ? calcEMA(closesFull, 20) : null;
@@ -2174,7 +2201,7 @@ function renderChart() {
   const rsi = cut(rsiF);
   /* дивергенции цены и RSI: цена идёт дальше, импульс — нет.
      Считаются по видимому окну, показываем не больше трёх последних. */
-  const divergences = (rsi && pts.length > 20)
+  const divergences = (!overlaysHidden && rsi && pts.length > 20)
     ? findDivergences(pts, rsi, { pivot: 3, minDiff: 2, maxScan: 220 }).slice(-3)
     : [];
   const macd = macdF
@@ -2243,7 +2270,7 @@ function renderChart() {
   /* нарисованные линии и уровни участвуют в шкале цены: иначе объект,
      нарисованный на другом таймфрейме, оказывается за пределами видимого
      диапазона цен и молча обрезается клипом */
-  {
+  if (!state.drawingsHidden) {
     const DR0 = state.drawings || { lines: [], levels: [] };
     const visFrom = pts[0][0];
     const visTo = pts[pts.length - 1][0];
@@ -2480,51 +2507,53 @@ function renderChart() {
   ctx.clip();
 
   const DR = state.drawings || { lines: [], levels: [] };
-  for (const lv of DR.levels) {
-    const y = Yp(lv.p);
-    ctx.strokeStyle = 'rgba(34, 211, 238, 0.85)';
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.moveTo(pad.l, y);
-    ctx.lineTo(W - pad.r, y);
-    ctx.stroke();
-    /* ценник уровня справа */
-    ctx.font = '10px system-ui, sans-serif';
-    const lvLabel = numShort(lv.p);
-    const lw = Math.min(ctx.measureText(lvLabel).width + 10, pad.r - 12);
-    roundRect(ctx, W - pad.r - lw - 3, y - 8, lw, 16, 4);
-    ctx.fillStyle = 'rgba(34, 211, 238, 0.92)';
-    ctx.fill();
-    ctx.fillStyle = '#0b0f17';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(lvLabel, W - pad.r - 3 - lw / 2, y);
-  }
-  for (const L of DR.lines) {
-    const ax1 = X(L.t1), ay1 = Yp(L.p1);
-    const ax2 = X(L.t2), ay2 = Yp(L.p2);
-    /* отрезок между якорями — тянется за концы, как в TradingView */
-    ctx.strokeStyle = 'rgba(249, 115, 22, 0.95)';
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    ctx.moveTo(ax1, ay1);
-    ctx.lineTo(ax2, ay2);
-    ctx.stroke();
-    /* маркеры-точки на обоих концах (перетаскивание меняет длину/наклон) */
-    for (const hp of [[ax1, ay1], [ax2, ay2]]) {
+  if (!state.drawingsHidden) {
+    for (const lv of DR.levels) {
+      const y = Yp(lv.p);
+      ctx.strokeStyle = 'rgba(34, 211, 238, 0.85)';
+      ctx.lineWidth = 1.2;
       ctx.beginPath();
-      ctx.arc(hp[0], hp[1], 4, 0, Math.PI * 2);
-      ctx.fillStyle = '#f97316';
-      ctx.fill();
-      ctx.strokeStyle = '#0b0f17';
-      ctx.lineWidth = 1.5;
+      ctx.moveTo(pad.l, y);
+      ctx.lineTo(W - pad.r, y);
       ctx.stroke();
+      /* ценник уровня справа */
+      ctx.font = '10px system-ui, sans-serif';
+      const lvLabel = numShort(lv.p);
+      const lw = Math.min(ctx.measureText(lvLabel).width + 10, pad.r - 12);
+      roundRect(ctx, W - pad.r - lw - 3, y - 8, lw, 16, 4);
+      ctx.fillStyle = 'rgba(34, 211, 238, 0.92)';
+      ctx.fill();
+      ctx.fillStyle = '#0b0f17';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(lvLabel, W - pad.r - 3 - lw / 2, y);
+    }
+    for (const L of DR.lines) {
+      const ax1 = X(L.t1), ay1 = Yp(L.p1);
+      const ax2 = X(L.t2), ay2 = Yp(L.p2);
+      /* отрезок между якорями — тянется за концы, как в TradingView */
+      ctx.strokeStyle = 'rgba(249, 115, 22, 0.95)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(ax1, ay1);
+      ctx.lineTo(ax2, ay2);
+      ctx.stroke();
+      /* маркеры-точки на обоих концах (перетаскивание меняет длину/наклон) */
+      for (const hp of [[ax1, ay1], [ax2, ay2]]) {
+        ctx.beginPath();
+        ctx.arc(hp[0], hp[1], 4, 0, Math.PI * 2);
+        ctx.fillStyle = '#f97316';
+        ctx.fill();
+        ctx.strokeStyle = '#0b0f17';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
     }
   }
 
   /* алерты по цене этого тикера: штриховой уровень с колокольчиком;
      сработавший — приглушённый, активный — янтарный */
-  for (const a of state.alerts) {
+  if (!state.drawingsHidden) for (const a of state.alerts) {
     if (a.symbol !== state.selected) continue;
     const y = Yp(a.level);
     if (y < priceTop || y > priceTop + priceH) continue;
@@ -2550,7 +2579,7 @@ function renderChart() {
   }
 
   /* предпросмотр рисования */
-  if (state.drawTool === 'level' && state.drawCursor) {
+  if (!state.drawingsHidden && state.drawTool === 'level' && state.drawCursor) {
     const y = Yp(state.drawCursor.p);
     ctx.setLineDash([5, 4]);
     ctx.strokeStyle = 'rgba(34, 211, 238, 0.7)';
@@ -2561,7 +2590,7 @@ function renderChart() {
     ctx.stroke();
     ctx.setLineDash([]);
   }
-  if (state.drawTool === 'line') {
+  if (!state.drawingsHidden && state.drawTool === 'line') {
     for (const aPt of state.drawPts) {
       ctx.fillStyle = 'rgba(249, 115, 22, 1)';
       ctx.beginPath();
@@ -2581,7 +2610,7 @@ function renderChart() {
     }
   }
   /* измерения: рамки между якорями + проценты */
-  for (const MS of state.measures) {
+  if (!state.drawingsHidden) for (const MS of state.measures) {
     const x1 = X(MS.t1), x2 = X(MS.t2);
     const y1 = Yp(MS.p1), y2 = Yp(MS.p2);
     const bx = Math.min(x1, x2), by = Math.min(y1, y2);
@@ -2627,7 +2656,7 @@ function renderChart() {
     ctx.fillText(label, lx + tw / 2, ly + 9);
   }
   /* предпросмотр измерения */
-  if (state.drawTool === 'measure' && state.measureAnchor && state.drawCursor) {
+  if (!state.drawingsHidden && state.drawTool === 'measure' && state.measureAnchor && state.drawCursor) {
     const a = state.measureAnchor;
     const x1 = X(a.t), x2 = X(state.drawCursor.t);
     const y1 = Yp(a.p), y2 = Yp(state.drawCursor.p);
@@ -3940,6 +3969,11 @@ function buildIndicatorBar() {
   });
   bar.appendChild(clrBtn);
 
+  const hideBtn = el('button', 'ind-btn', '👁 Скрыть рисунки');
+  hideBtn.id = 'drawingsHideBtn';
+  hideBtn.addEventListener('click', toggleDrawingsHidden);
+  bar.appendChild(hideBtn);
+
   const measureBtn = el('button', 'ind-btn tool-btn', '📏');
   measureBtn.dataset.tool = 'measure';
   measureBtn.title = 'Измерить: два клика — рамка с процентами, дельтой и числом свечей; рамка и углы перетаскиваются, Ctrl+перетаскивание — копия, ПКМ — убрать';
@@ -3969,6 +4003,14 @@ function updateIndicatorBar() {
       b.classList.toggle('superseded', fbmaOn && (b.dataset.ind === 'ema' || b.dataset.ind === 'sma'));
     } else if (b.dataset.style) b.classList.toggle('active', state.chartStyle === b.dataset.style);
   });
+  const hideBtn = $('#drawingsHideBtn');
+  if (hideBtn) {
+    hideBtn.classList.toggle('active', !!state.drawingsHidden);
+    hideBtn.textContent = state.drawingsHidden ? '👁 Показать рисунки' : '👁 Скрыть рисунки';
+    hideBtn.title = state.drawingsHidden
+      ? 'Показать линии, уровни, линейки, EMA/SMA/FBMA, дивергенции и уровни алертов'
+      : 'Скрыть всё нарисованное на графике: линии, уровни, линейки, EMA/SMA/FBMA, дивергенции и уровни алертов (не удаляет их)';
+  }
 }
 
 function buildChips() {
@@ -4305,8 +4347,8 @@ function bindEvents() {
     }
 
     /* подсказка курсора: за что можно потянуть (линейка, линия, якорь, уровень) */
-    const mTarget = hitAnyMeasure(g, state.measures, mx, my);
-    const target = mTarget || hitDrawing(g, state.drawings, mx, my);
+    const mTarget = state.drawingsHidden ? null : hitAnyMeasure(g, state.measures, mx, my);
+    const target = state.drawingsHidden ? null : (mTarget || hitDrawing(g, state.drawings, mx, my));
     canvas.style.cursor = target
       ? ((target.kind === 'anchor' || target.kind === 'measure-anchor') ? 'grab' : 'move')
       : 'crosshair';
@@ -4409,7 +4451,7 @@ function bindEvents() {
     }
 
     /* линейка: якоря и рамка перетаскиваются даже в режиме рисования */
-    const mHit = hitAnyMeasure(g, state.measures, mx, my);
+    const mHit = state.drawingsHidden ? null : hitAnyMeasure(g, state.measures, mx, my);
     if (mHit) {
       e.preventDefault();
       const d = geomToData(g, mx, my);
@@ -4433,7 +4475,7 @@ function bindEvents() {
       return;
     }
 
-    const target = hitDrawing(g, state.drawings, mx, my);
+    const target = state.drawingsHidden ? null : hitDrawing(g, state.drawings, mx, my);
     if (target) {
       e.preventDefault();
       const d = geomToData(g, mx, my);
@@ -4545,7 +4587,7 @@ function bindEvents() {
     const px = e.clientX - rect.left;
     const py = e.clientY - rect.top;
     /* ПКМ по линейке — убрать её */
-    const mHit = hitAnyMeasure(g, state.measures, px, py);
+    const mHit = state.drawingsHidden ? null : hitAnyMeasure(g, state.measures, px, py);
     if (mHit) {
       state.measures = state.measures.filter((m) => m !== mHit.measure);
       state.measureAnchor = null;
@@ -4554,25 +4596,27 @@ function bindEvents() {
       return;
     }
     let best = null, bestD = 9;
-    state.drawings.levels.forEach((lv, i) => {
-      const d = Math.abs(g.Yp(lv.p) - py);
-      if (py >= g.priceTop && py <= g.priceTop + g.priceH && d < bestD) {
-        bestD = d;
-        best = { kind: 'levels', i };
-      }
-    });
-    state.drawings.lines.forEach((L, i) => {
-      const d = distToLine(g, L, px, py);
-      if (d < bestD) { bestD = d; best = { kind: 'lines', i }; }
-    });
-    state.alerts.forEach((a) => {
-      if (a.symbol !== state.selected) return;
-      const d = Math.abs(g.Yp(a.level) - py);
-      if (py >= g.priceTop && py <= g.priceTop + g.priceH && d < bestD) {
-        bestD = d;
-        best = { kind: 'alert', alert: a };
-      }
-    });
+    if (!state.drawingsHidden) {
+      state.drawings.levels.forEach((lv, i) => {
+        const d = Math.abs(g.Yp(lv.p) - py);
+        if (py >= g.priceTop && py <= g.priceTop + g.priceH && d < bestD) {
+          bestD = d;
+          best = { kind: 'levels', i };
+        }
+      });
+      state.drawings.lines.forEach((L, i) => {
+        const d = distToLine(g, L, px, py);
+        if (d < bestD) { bestD = d; best = { kind: 'lines', i }; }
+      });
+      state.alerts.forEach((a) => {
+        if (a.symbol !== state.selected) return;
+        const d = Math.abs(g.Yp(a.level) - py);
+        if (py >= g.priceTop && py <= g.priceTop + g.priceH && d < bestD) {
+          bestD = d;
+          best = { kind: 'alert', alert: a };
+        }
+      });
+    }
     if (best && best.kind === 'alert') {
       /* ПКМ рядом с уровнем алерта — удалить его */
       state.alerts = state.alerts.filter((t) => t !== best.alert);
@@ -4658,6 +4702,7 @@ function init() {
 
   const savedStyle = loadLS(LS_CHART_STYLE, 'candles');
   state.chartStyle = savedStyle === 'line' || savedStyle === 'candles' ? savedStyle : 'candles';
+  state.drawingsHidden = !!loadLS(LS_DRAWINGS_HIDDEN, false);
 
   const savedAlerts = loadLS(LS_ALERTS, []);
   state.alerts = Array.isArray(savedAlerts)
