@@ -186,6 +186,8 @@ const SYMBOL_ALIASES = new Map(Object.entries({
   UK100: { to: '^FTSE', label: 'FTSE 100' },
   HSI: { to: '^HSI', label: 'Hang Seng' },
   VIX: { to: '^VIX', label: 'CBOE Volatility Index' },
+  YNDX: { to: 'MOEX:YDEX', label: 'Яндекс: старый тикер YNDX → YDEX (история YNDX подтягивается)' },
+  'MOEX:YNDX': { to: 'MOEX:YDEX', label: 'Яндекс: старый тикер YNDX → YDEX (история YNDX подтягивается)' },
 }));
 
 function normalizeSymbolInput(raw) {
@@ -794,10 +796,57 @@ async function moexHistoryBefore(ticker, range, beforeTs) {
   const leadDays = range === '4h' ? 10 : 0;
   const fromDate = new Date(beforeTs - (spanDays + leadDays) * 86400000);
   const tillDate = new Date(beforeTs - 1);
-  let pts = await moexCandlesBetween(ticker, cfg.interval, fromDate, tillDate, eng);
+  const pred = moexPredecessor(ticker);
+  let pts = [];
+  /* текущий тикер существует только с даты смены кода — если ищем строго
+     раньше неё, запрос к нему не нужен */
+  if (!pred || beforeTs > pred.untilTs) {
+    pts = await moexCandlesBetween(ticker, cfg.interval, fromDate, tillDate, eng);
+  }
+  if (pred) {
+    const older = await moexPredecessorCandles(ticker, cfg.interval, fromDate, tillDate, eng);
+    if (older.length) pts = mergeCandles(pts, older);
+  }
   pts = pts.filter((p) => p[0] < beforeTs);
   if (range === '4h') pts = aggregate4h(pts).filter((p) => p[0] < beforeTs);
   return { points: pts };
+}
+
+/* Тикеры МосБиржи, сменившие код без разрыва истории: старые свечи нужно
+   брать у предшественника (Яндекс: YNDX торговался до 24.07.2024, затем YDEX). */
+const MOEX_PREDECESSORS = {
+  YDEX: { ticker: 'YNDX', untilTs: Date.UTC(2024, 6, 1) },
+};
+
+function moexPredecessor(ticker) {
+  return MOEX_PREDECESSORS[String(ticker || '').toUpperCase()] || null;
+}
+
+/** Свечи предшественника за период (строго до даты смены тикера). */
+async function moexPredecessorCandles(ticker, interval, fromDate, tillDate, eng) {
+  const pred = moexPredecessor(ticker);
+  if (!pred) return [];
+  const endTs = Math.min(tillDate.getTime(), pred.untilTs - 1);
+  if (endTs < fromDate.getTime()) return [];
+  try {
+    const pts = await moexCandlesBetween(pred.ticker, interval, fromDate, new Date(endTs), eng);
+    return pts.filter((p) => p[0] < pred.untilTs && p[0] <= endTs);
+  } catch { return []; }
+}
+
+/** Слить два ряда свечей по времени без дублей. */
+function mergeCandles(a, b) {
+  const out = [];
+  const seen = new Set();
+  for (const list of [a || [], b || []]) {
+    for (const p of list) {
+      if (!p || seen.has(p[0])) continue;
+      seen.add(p[0]);
+      out.push(p);
+    }
+  }
+  out.sort((x, y) => x[0] - y[0]);
+  return out;
 }
 
 /** Свечи текущей сессии (сырые, 10-минутки) — кэш 60 с. */
@@ -926,13 +975,25 @@ function appendLiveBar(points, price, lastTradeTs, stepMs) {
 
 async function moexHistory(ticker, range) {
   const eng = await moexEngineOf(ticker);
-  const points = await moexCandles(ticker, range, eng);
+  const cfg = MOEX_RANGE[range] || MOEX_RANGE['1mo'];
+  let points = await moexCandles(ticker, range, eng);
+  /* преемник (например, YDEX после YNDX): подклеиваем историю старого кода
+     до даты смены тикера, чтобы график не начинался с 2024 года */
+  if (cfg.days != null) {
+    const pred = moexPredecessor(ticker);
+    if (pred) {
+      const fromDate = daysAgo(cfg.days);
+      if (fromDate.getTime() < pred.untilTs) {
+        const older = await moexPredecessorCandles(ticker, cfg.interval, fromDate, new Date(Date.now()), eng);
+        if (older.length) points = mergeCandles(older, points);
+      }
+    }
+  }
   let meta = {};
   try { meta = await moexQuote(ticker); }
   catch (err) { if (err.code === 'NOT_FOUND') throw err; }
   /* внутридневные свечи — дополняем живым баром по текущей цене */
   if (meta.price != null && meta.lastTradeTime) {
-    const cfg = MOEX_RANGE[range] || MOEX_RANGE['1mo'];
     const stepMin = ({ '10': 10, '60': 60 })[cfg.interval];
     if (stepMin) appendLiveBar(points, meta.price, meta.lastTradeTime, stepMin * 60_000);
   }
