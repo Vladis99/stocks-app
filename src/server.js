@@ -151,6 +151,19 @@ function parseSymbol(raw) {
  *  IRUS2, HSI1!, USDRUBF, BRENT … -> тикеры поддерживаемых источников.
  * ================================================================ */
 
+/* Тикеры МосБиржи, сменившие код без разрыва истории: старые свечи нужно
+   брать у предшественника (до даты первого торгов нового кода).
+   untilTs — первый торговый день нового тикера (граница «старое/новое»). */
+const MOEX_PREDECESSORS = {
+  YDEX: { ticker: 'YNDX', untilTs: Date.UTC(2024, 6, 24), label: 'Яндекс: старый тикер YNDX → YDEX (история YNDX подтягивается)' },
+  X5: { ticker: 'FIVE', untilTs: Date.UTC(2025, 0, 9), label: 'X5: старый тикер FIVE → X5 (история FIVE подтягивается)' },
+  HEAD: { ticker: 'HHRU', untilTs: Date.UTC(2024, 8, 26), label: 'HeadHunter: старый тикер HHRU → HEAD (история HHRU подтягивается)' },
+  SOFL: { ticker: 'SFTL', untilTs: Date.UTC(2023, 8, 25), label: 'Softline: старый тикер SFTL → SOFL (история SFTL подтягивается)' },
+  FIXR: { ticker: 'FIXP', untilTs: Date.UTC(2025, 7, 20), label: 'Fix Price: старый тикер FIXP → FIXR (история FIXP подтягивается)' },
+  RAGR: { ticker: 'AGRO', untilTs: Date.UTC(2025, 1, 17), label: 'Русагро: старый тикер AGRO → RAGR (история AGRO подтягивается)' },
+  VKCO: { ticker: 'MAIL', untilTs: Date.UTC(2021, 11, 14), label: 'VK: старый тикер MAIL → VKCO (история MAIL подтягивается)' },
+};
+
 const SYMBOL_ALIASES = new Map(Object.entries({
   IRUS2: { to: 'MOEX:MCFTR', label: 'Индекс МосБиржи полной доходности (MCFTR)' },
   'MOEX:IRUS2': { to: 'MOEX:MCFTR', label: 'Индекс МосБиржи полной доходности (MCFTR)' },
@@ -186,9 +199,15 @@ const SYMBOL_ALIASES = new Map(Object.entries({
   UK100: { to: '^FTSE', label: 'FTSE 100' },
   HSI: { to: '^HSI', label: 'Hang Seng' },
   VIX: { to: '^VIX', label: 'CBOE Volatility Index' },
-  YNDX: { to: 'MOEX:YDEX', label: 'Яндекс: старый тикер YNDX → YDEX (история YNDX подтягивается)' },
-  'MOEX:YNDX': { to: 'MOEX:YDEX', label: 'Яндекс: старый тикер YNDX → YDEX (история YNDX подтягивается)' },
+  TCS: { to: 'MOEX:T', label: 'Т-Технологии (бывший TCS) → T' },
 }));
+
+/* старые тикеры из таблицы предшественников — рабочие псевдонимы новых */
+for (const [to, pred] of Object.entries(MOEX_PREDECESSORS)) {
+  const full = 'MOEX:' + to;
+  SYMBOL_ALIASES.set(pred.ticker, { to: full, label: pred.label });
+  SYMBOL_ALIASES.set('MOEX:' + pred.ticker, { to: full, label: pred.label });
+}
 
 function normalizeSymbolInput(raw) {
   return String(raw || '').trim().toUpperCase().replace(/\s+/g, '');
@@ -811,12 +830,6 @@ async function moexHistoryBefore(ticker, range, beforeTs) {
   if (range === '4h') pts = aggregate4h(pts).filter((p) => p[0] < beforeTs);
   return { points: pts };
 }
-
-/* Тикеры МосБиржи, сменившие код без разрыва истории: старые свечи нужно
-   брать у предшественника (Яндекс: YNDX торговался до 24.07.2024, затем YDEX). */
-const MOEX_PREDECESSORS = {
-  YDEX: { ticker: 'YNDX', untilTs: Date.UTC(2024, 6, 1) },
-};
 
 function moexPredecessor(ticker) {
   return MOEX_PREDECESSORS[String(ticker || '').toUpperCase()] || null;
