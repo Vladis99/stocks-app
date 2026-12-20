@@ -1,4 +1,17 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["-ps-utf8"]
+  "plugins": ["-ps-utf8"],
+  "permissions": [
+    { "action": "skill", "resource": "1c-query-style", "effect": "deny" },
+    { "action": "skill", "resource": "bsl-language-server-mcp", "effect": "deny" },
+    { "action": "skill", "resource": "connecting-1c-metadata", "effect": "deny" },
+    { "action": "skill", "resource": "contributing-to-mcps", "effect": "deny" },
+    { "action": "skill", "resource": "dev1c-memory", "effect": "deny" },
+    { "action": "skill", "resource": "epf-build", "effect": "deny" },
+    { "action": "skill", "resource": "epf-print-check", "effect": "deny" },
+    { "action": "skill", "resource": "infobase-load", "effect": "deny" },
+    { "action": "skill", "resource": "test-merge-conflicts", "effect": "deny" },
+    { "action": "skill", "resource": "worklog", "effect": "deny" },
+    { "action": "skill", "resource": "yaxunit-test-writer", "effect": "deny" }
+  ]
 }
