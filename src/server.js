@@ -89,7 +89,7 @@ const YF_RANGE = {
   '1mo': { range: '1mo', interval: '1d' },
   '6mo': { range: '6mo', interval: '1d' },
   '1y': { range: '1y', interval: '1d' },
-  '5y': { range: '5y', interval: '1wk' },
+  '5y': { range: '5y', interval: '1mo' },
 };
 const MOEX_RANGE = {
   '1d': { interval: '10', label: '10m', days: null },
@@ -100,6 +100,15 @@ const MOEX_RANGE = {
   '6mo': { interval: '24', label: '1d', days: 195 },
   '1y': { interval: '24', label: '1d', days: 380 },
   '5y': { interval: '31', label: '1mo', days: 1900 },
+};
+/* сколько истории догружаем за один шаг отдаления на графике (дни) */
+const OLDER_SPAN_DAYS = {
+  '1d': 14,
+  '1h': 365,
+  '4h': 365,
+  '1y': 1826,
+  '1w': 3653,
+  '5y': 7305,
 };
 
 function log(...args) {
@@ -389,6 +398,29 @@ function yfChartUrl(symbol, range, interval) {
     range, interval, includePrePost: 'false', events: 'div,splits',
   });
   return new URL(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?${params}`);
+}
+
+function yfChartUrlPeriod(symbol, period1Ms, period2Ms, interval) {
+  const params = new URLSearchParams({
+    period1: String(Math.floor(period1Ms / 1000)),
+    period2: String(Math.floor(period2Ms / 1000)),
+    interval, includePrePost: 'false', events: 'div,splits',
+  });
+  return new URL(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?${params}`);
+}
+
+/** Старший (более старый) кусок истории Yahoo до beforeTs — для зума колесом. */
+async function yahooHistoryBefore(ticker, range, beforeTs) {
+  const cfg = YF_RANGE[range] || YF_RANGE['1mo'];
+  const spanDays = OLDER_SPAN_DAYS[range] || 365;
+  const interval = range === '4h' ? '1h' : cfg.interval;
+  const leadDays = range === '4h' ? 10 : 0; /* запас, чтобы бакеты 4Ч не рвались на стыке */
+  const p2 = Math.max(1, beforeTs);
+  const p1 = Math.max(0, beforeTs - (spanDays + leadDays) * 86400000);
+  const { points } = parseYfChart(await getJSON(yfChartUrlPeriod(ticker, p1, p2, interval)));
+  let pts = points.filter((p) => p[0] < beforeTs);
+  if (range === '4h') pts = aggregate4h(pts).filter((p) => p[0] < beforeTs);
+  return { points: pts };
 }
 
 function parseYfChart(json) {
@@ -702,6 +734,70 @@ async function moexCandles(ticker, range, eng) {
     if (all.length) return all;
   }
   return [];
+}
+
+/** Окна [from, till] (даты) для произвольного интервала ISS, не больше ~500 свечей. */
+function moexWindowList(fromDate, tillDate, interval) {
+  const perDay = MOEX_PER_DAY[interval] || 1;
+  const windowDays = Math.max(1, Math.floor(450 / perDay));
+  const out = [];
+  const start0 = new Date(fromDate);
+  start0.setHours(0, 0, 0, 0);
+  const endAll = new Date(tillDate);
+  endAll.setHours(0, 0, 0, 0);
+  let start = start0;
+  while (start.getTime() <= endAll.getTime()) {
+    const end = new Date(Math.min(start.getTime() + windowDays * 86400000 - 1, endAll.getTime()));
+    out.push({ from: new Date(start), till: end });
+    start = new Date(end.getTime() + 86400000);
+  }
+  return out;
+}
+
+/** Свечи МосБиржи за произвольный период [fromDate, tillDate] (для догрузки истории). */
+async function moexCandlesBetween(ticker, interval, fromDate, tillDate, eng) {
+  const engine = (eng && eng.engine) || 'stock';
+  const market = (eng && eng.market) || 'shares';
+  const primary = `/iss/engines/${engine}/markets/${market}/securities/${encodeURIComponent(ticker)}/candles.json`;
+  const paths = [
+    primary,
+    `/iss/engines/stock/markets/index/boards/SNDX/securities/${encodeURIComponent(ticker)}/candles.json`,
+  ];
+  const windows = moexWindowList(fromDate, tillDate, interval);
+  if (!windows.length) return [];
+  for (const base of paths) {
+    const chunks = await mapPool(windows, 4, async (w) => {
+      const url = issUrl(`${base}?iss.meta=off&interval=${interval}&from=${fmtYmd(w.from)}&till=${fmtYmd(w.till)}`);
+      const json = await getJSON(url, ISS_OPTS);
+      return zipIss(json.candles);
+    });
+    const all = [];
+    const seen = new Set();
+    for (const rows of chunks) {
+      for (const r of rows) {
+        const p = MOEX_CANDLE_MAP(r);
+        if (!seen.has(p[0])) { seen.add(p[0]); all.push(p); }
+      }
+    }
+    all.sort((a, b) => a[0] - b[0]);
+    if (all.length) return all;
+  }
+  return [];
+}
+
+/** Старший кусок истории МосБиржи до beforeTs — для зума колесом на любом ТФ. */
+async function moexHistoryBefore(ticker, range, beforeTs) {
+  const cfg = MOEX_RANGE[range] || MOEX_RANGE['1mo'];
+  let eng = { engine: 'stock', market: 'shares' };
+  try { eng = await moexEngineOf(ticker); } catch { /* дефолт */ }
+  const spanDays = OLDER_SPAN_DAYS[range] || 365;
+  const leadDays = range === '4h' ? 10 : 0;
+  const fromDate = new Date(beforeTs - (spanDays + leadDays) * 86400000);
+  const tillDate = new Date(beforeTs - 1);
+  let pts = await moexCandlesBetween(ticker, cfg.interval, fromDate, tillDate, eng);
+  pts = pts.filter((p) => p[0] < beforeTs);
+  if (range === '4h') pts = aggregate4h(pts).filter((p) => p[0] < beforeTs);
+  return { points: pts };
 }
 
 /** Свечи текущей сессии (сырые, 10-минутки) — кэш 60 с. */
@@ -1388,6 +1484,21 @@ async function spbHistory(ticker, range) {
   return { ...data, chartSource: 'Yahoo Finance (та же бумага, USD)' };
 }
 
+/** Старший кусок истории для СПБ-тикера (та же логика источника, что spbHistory). */
+async function spbHistoryBefore(ticker, range, beforeTs) {
+  ticker = String(ticker).toUpperCase();
+  let rus = null;
+  try { rus = await spbList('rus'); } catch { /* СПБ недоступен — пробуем МосБиржу */ }
+  if ((rus && rus.has(ticker)) || rus == null) {
+    try {
+      const data = await moexHistoryBefore(ticker, range, beforeTs);
+      if (data.points.length) return { ...data, chartSource: 'МосБиржа (та же бумага)' };
+    } catch { /* нет на МосБирже — дальше */ }
+  }
+  const data = await yahooHistoryBefore(ticker, range, beforeTs);
+  return { ...data, chartSource: 'Yahoo Finance (та же бумага, USD)' };
+}
+
 async function spbSearch(q) {
   const out = [];
   for (const which of ['eng', 'ru']) {
@@ -1541,6 +1652,60 @@ async function getHistory(raw, range) {
     data.alias = alias.from;
   }
   return data;
+}
+
+/**
+ * Старший кусок истории того же ТФ до beforeTs (мс) — общий механизм для
+ * зума колесом на всех таймфреймах. Возвращает только точки; метаданные
+ * (цена, валюта, название) у клиента уже есть из первичной загрузки.
+ */
+async function getHistoryBefore(raw, range, beforeTs) {
+  const input = normalizeSymbolInput(raw);
+  const alias = resolveSymbolAlias(input);
+  const data = await getHistoryBeforeCore(alias ? alias.to : input, range, beforeTs);
+  if (alias && data) {
+    data.resolved = alias.to;
+    data.alias = alias.from;
+  }
+  return data;
+}
+
+async function getHistoryBeforeCore(raw, range, beforeTs) {
+  const rawUp = fromTvSymbol(raw) || String(raw).toUpperCase();
+  const parsed = parseSymbol(rawUp);
+  const rng = RANGES.includes(range) ? range : '4h';
+  /* непрерывные фьючерсы склеиваются backward-adjustment от свежих сегментов;
+     догрузка старого куска без пересчёта всей склейки небезопасна */
+  if (CONTINUOUS_FUTURES[rawUp]) {
+    return { symbol: rawUp, range: rng, points: [] };
+  }
+  if (parsed.source === 'MOEX') {
+    const data = await moexHistoryBefore(parsed.ticker, rng, beforeTs);
+    return { symbol: rawUp, range: rng, chartSource: 'MOEX ISS', ...data };
+  }
+  if (parsed.source === 'SPB') {
+    const data = await spbHistoryBefore(parsed.ticker, rng, beforeTs);
+    return { symbol: rawUp, range: rng, ...data };
+  }
+  try {
+    const data = await yahooHistoryBefore(parsed.ticker, rng, beforeTs);
+    return { symbol: rawUp, range: rng, chartSource: 'Yahoo Finance', ...data };
+  } catch (err) {
+    log(`Старая история Yahoo недоступна для ${rawUp}: ${err.message}`);
+    try {
+      const data = await moexHistoryBefore(parsed.ticker, rng, beforeTs);
+      if (data.points.length) {
+        return { symbol: rawUp, range: rng, chartSource: 'MOEX ISS', resolved: 'MOEX:' + parsed.ticker, ...data };
+      }
+    } catch { /* дальше */ }
+    try {
+      const data = await spbHistoryBefore(parsed.ticker, rng, beforeTs);
+      if (data.points.length) {
+        return { symbol: rawUp, range: rng, resolved: 'SPB:' + parsed.ticker, ...data };
+      }
+    } catch { /* дальше */ }
+    return { symbol: rawUp, range: rng, points: [] };
+  }
 }
 
 async function getHistoryCore(raw, range) {
@@ -2191,11 +2356,15 @@ async function handleApi(u, req, res) {
   if (chartMatch) {
     const raw = decodeURIComponent(chartMatch[1]);
     const range = u.searchParams.get('range') || '4h';
-    const key = `${raw.toUpperCase()}|${range}`;
+    const beforeRaw = u.searchParams.get('before');
+    const beforeTs = beforeRaw != null && Number.isFinite(Number(beforeRaw)) ? Number(beforeRaw) : null;
+    const key = `${raw.toUpperCase()}|${range}${beforeTs ? '|' + beforeTs : ''}`;
     const hit = chartCache.get(key);
     try {
       if (hit && Date.now() - hit.at < CHART_TTL) return sendJSON(res, 200, hit.data);
-      const data = await getHistory(raw, range);
+      const data = beforeTs
+        ? await getHistoryBefore(raw, range, beforeTs)
+        : await getHistory(raw, range);
       chartCache.set(key, { at: Date.now(), data });
       if (chartCache.size > 300) chartCache.clear();
       return sendJSON(res, 200, data);

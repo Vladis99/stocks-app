@@ -207,7 +207,7 @@ const RANGES = [
   { key: '4h', label: '4Ч', title: '4-часовые свечи (~90 дней — хватает на EMA 200)' },
   { key: '1y', label: '1Д', title: 'Дневные свечи за год («дневка»)' },
   { key: '1w', label: '1Н', title: 'Недельные свечи за 4 года (хватает на EMA 200)' },
-  { key: '5y', label: '1М', title: 'Месячные свечи за 5 лет' },
+  { key: '5y', label: '1М', title: 'Месячные свечи (стартовые 5 лет; история старше догружается колесом)' },
 ];
 
 const INDICATOR_DEFS = [
@@ -283,6 +283,10 @@ const state = {
   measures: [],         // измерения-линейки: [{t1,p1,t2,p2}] (сессия, не сохраняются)
   measureAnchor: null,  // первый якорь строящегося измерения
   lastHeaderPrice: null, // последняя цена в шапке — для вспышки
+  historyLoading: false, // идёт догрузка старой истории при отдалении
+  historyExhausted: false, // старше загруженного история уже не отдаётся
+  historyDesired: null, // сколько баров хочет показать пользователь (колесо загружает)
+  historySeq: 0, // токен: старый ответ после смены тикера/ТФ игнорируется
   timerId: null,
   nextTickAt: 0,
   searchSeq: 0,
@@ -1193,11 +1197,18 @@ async function refreshChartSilent() {
   }
   const symbol = state.selected;
   const range = state.range;
-  const oldLen = state.lastChart.points ? state.lastChart.points.length : 0;
+  const oldPts = state.lastChart.points || [];
+  const oldLen = oldPts.length;
   chartRefreshBusy = true;
   try {
     const r = await fetchJSON(`/api/chart/${encodeURIComponent(symbol)}?range=${range}`);
     if (state.selected !== symbol || state.range !== range) return; /* устарел */
+    /* старшая история, догруженная зумом, не должна теряться при тихом обновлении */
+    if (oldPts.length && r.points && r.points.length) {
+      const firstFresh = r.points[0][0];
+      const older = oldPts.filter((p) => p[0] < firstFresh);
+      if (older.length) r.points = older.concat(r.points);
+    }
     const newLen = r.points ? r.points.length : 0;
     /* если пользователь смотрел последние свечи — окно следует за данными */
     if (state.view) {
@@ -1480,6 +1491,11 @@ async function loadChart() {
   if (!state.selected) return;
   const symbol = state.selected;
   const range = state.range;
+  /* новая загрузка отменяет незавершённую догрузку старой истории */
+  state.historySeq++;
+  state.historyLoading = false;
+  state.historyExhausted = false;
+  state.historyDesired = null;
   /* снимок прошлого графика до await: для сохранения диапазона дат при смене ТФ */
   const prevSnap = (state.lastChart && state.lastChart.points && state.lastChart.points.length)
     ? { points: state.lastChart.points, range: state.lastChart.range, view: state.view }
@@ -1520,6 +1536,66 @@ async function loadChart() {
       ? 'Сервер не запущен — запустите start.cmd (или node server.js в папке проекта)'
       : 'График недоступен: ' + err.message;
     status.hidden = false;
+  }
+}
+
+/**
+ * Догрузка более старой истории того же тикера/таймфрейма (общий механизм для
+ * всех ТФ: колесо за пределы загруженного просит /api/chart?...&before=<ts>).
+ * Новые старые свечи добавляются в начало state.lastChart.points, окно
+ * сдвигается на число добавленных баров, чтобы текущий вид не «прыгал».
+ */
+async function loadOlderHistory(desiredCount) {
+  if (state.historyLoading || state.historyExhausted) return;
+  if (!state.selected || !state.lastChart || !Array.isArray(state.lastChart.points)) return;
+  const chart = state.lastChart;
+  const full = chart.points;
+  if (!full.length) return;
+  const symbol = state.selected;
+  const range = state.range;
+  const beforeTs = full[0][0];
+  const token = state.historySeq;
+  state.historyLoading = true;
+  if (desiredCount != null) state.historyDesired = desiredCount;
+  const status = $('#chartStatus');
+  if (status) { status.textContent = 'Загрузка истории…'; status.hidden = false; }
+  try {
+    const r = await fetchJSON(`/api/chart/${encodeURIComponent(symbol)}?range=${encodeURIComponent(range)}&before=${beforeTs}`);
+    if (token !== state.historySeq || state.selected !== symbol || state.range !== range) return;
+    const cur = state.lastChart;
+    if (!cur || !Array.isArray(cur.points) || !cur.points.length) return;
+    const existing = cur.points;
+    const existingFirst = existing[0][0];
+    const seen = new Set(existing.map((p) => p[0]));
+    const older = ((r && r.points) || []).filter((p) => p && p[0] < existingFirst && !seen.has(p[0]));
+    if (!older.length) {
+      state.historyExhausted = true;
+      state.historyDesired = null;
+      return;
+    }
+    const prepended = older.length;
+    cur.points = older.concat(existing);
+    const desired = state.historyDesired;
+    if (desired != null) {
+      const count = Math.max(15, Math.min(cur.points.length, desired));
+      state.view = count >= cur.points.length ? null : [cur.points.length - count, cur.points.length];
+      state.historyDesired = null;
+    } else if (Array.isArray(state.view)) {
+      state.view = [state.view[0] + prepended, state.view[1] + prepended];
+    }
+    hover.idx = null;
+    renderChart();
+  } catch (err) {
+    /* старше истории нет или источник не отдал — не повторяем запрос на каждый тик колеса */
+    if (token === state.historySeq) {
+      state.historyExhausted = true;
+      state.historyDesired = null;
+    }
+  } finally {
+    if (token === state.historySeq) {
+      state.historyLoading = false;
+      if (status) status.hidden = true;
+    }
   }
 }
 
@@ -4407,19 +4483,35 @@ function bindEvents() {
     if (state.chartGeom) renderChart();
   });
 
-  /* зум колесом: окно прижато вправо — к последней свече */
+  /* зум колесом: окно прижато вправо — к последней свече; если отдаление
+     выходит за загруженный массив, догружаем старшую историю того же ТФ */
   canvas.addEventListener('wheel', (e) => {
     if (!state.lastChart) return;
     e.preventDefault();
     const full = state.lastChart.points;
-    if (full.length < 20) return;
-    const base = state.view || [0, full.length];
-    const count = base[1] - base[0];
+    if (full.length < 2) return;
     const factor = e.deltaY > 0 ? 1.25 : 0.8;
-    let newCount = Math.round(count * factor);
+    const base = state.view || [0, full.length];
+    const currentCount = Math.max(1, base[1] - base[0]);
+    let newCount;
+    if (factor > 1) {
+      /* пока история грузится, серия отдалений накапливает желаемый размер */
+      const fromCount = Math.max(currentCount, state.historyDesired || 0);
+      newCount = Math.round(fromCount * factor);
+      if (newCount > full.length && !state.historyExhausted) {
+        state.historyDesired = newCount;
+        if (!state.historyLoading) loadOlderHistory(newCount);
+        state.view = null; /* пока показываем всё загруженное */
+        hover.idx = null;
+        renderChart();
+        return;
+      }
+    } else {
+      newCount = Math.round(currentCount * factor);
+    }
     newCount = Math.max(15, Math.min(full.length, newCount));
-    const ni0 = Math.max(0, full.length - newCount);
-    state.view = newCount >= full.length ? null : [ni0, ni0 + newCount];
+    state.historyDesired = null;
+    state.view = newCount >= full.length ? null : [full.length - newCount, full.length];
     hover.idx = null;
     renderChart();
   }, { passive: false });
