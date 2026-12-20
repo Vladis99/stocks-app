@@ -2,7 +2,7 @@
 /* Индикаторы: эталонные значения и согласованность. */
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { calcEMA, calcSMA, calcRSI, calcMACD, calcATR } = require('../public/lib/indicators.js');
+const { calcEMA, calcSMA, calcRSI, calcMACD, calcATR, calcVolumeProfile } = require('../public/lib/indicators.js');
 
 test('RSI: до периода — null', () => {
   const r = calcRSI([1, 2, 3, 4, 5], 4);
@@ -92,6 +92,55 @@ test('ATR: мало баров — все null (без выдуманных зн
   const points = [];
   for (let i = 0; i < 10; i++) points.push([i, 100, 0, 100, 101, 99]);
   assert.ok(calcATR(points, 14).every((v) => v === null));
+});
+
+test('Профиль объёма: равномерное распределение свечи по строкам', () => {
+  /* одна свеча low=0 high=100, объём 100, 10 строк по 10 единиц цены → по 10 в строку */
+  const p = calcVolumeProfile([[1, 50, 100, 45, 100, 0]], { rows: 10 });
+  assert.ok(p);
+  assert.equal(p.rows.length, 10);
+  assert.ok(Math.abs(p.totalVolume - 100) < 1e-9);
+  for (const r of p.rows) assert.ok(Math.abs(r.volume - 10) < 1e-9);
+  assert.ok(Math.abs(p.maxVolume - 10) < 1e-9);
+});
+
+test('Профиль объёма: покупки и продажи по направлению свечи', () => {
+  const points = [
+    [1, 110, 60, 100, 110, 100], /* рост */
+    [2, 100, 40, 110, 110, 100], /* падение */
+  ];
+  const p = calcVolumeProfile(points, { rows: 2 });
+  assert.ok(p);
+  assert.ok(Math.abs(p.rows[0].up - 30) < 1e-9);
+  assert.ok(Math.abs(p.rows[0].down - 20) < 1e-9);
+  assert.ok(Math.abs(p.rows[1].up - 30) < 1e-9);
+  assert.ok(Math.abs(p.rows[1].down - 20) < 1e-9);
+  for (const r of p.rows) assert.ok(Math.abs(r.up + r.down - r.volume) < 1e-9);
+});
+
+test('Профиль объёма: POC — максимум, зона стоимости непрерывна и ≥ 70%', () => {
+  const points = [
+    [1, 105, 10, 100, 110, 100],
+    [2, 205, 100, 200, 210, 200], /* основной объём около 200 */
+    [3, 305, 20, 300, 310, 300],
+  ];
+  const p = calcVolumeProfile(points, { rows: 30, valueArea: 0.7 });
+  assert.ok(p);
+  assert.ok(p.poc > 195 && p.poc < 215, `POC около 200, получено ${p.poc}`);
+  assert.ok(p.vaLowIndex <= p.pocIndex && p.pocIndex <= p.vaHighIndex);
+  const sumVA = p.rows.slice(p.vaLowIndex, p.vaHighIndex + 1)
+    .reduce((s, r) => s + r.volume, 0);
+  assert.ok(sumVA >= p.totalVolume * 0.7 - 1e-9);
+  for (const r of p.rows) assert.ok(r.volume >= 0);
+});
+
+test('Профиль объёма: без объёмов — null, плоский диапазон не ломает расчёт', () => {
+  assert.equal(calcVolumeProfile([], { rows: 10 }), null);
+  assert.equal(calcVolumeProfile([[1, 100, 0, 100, 100, 100]], { rows: 10 }), null);
+  const flat = calcVolumeProfile([[1, 100, 50, 100, 100, 100]], { rows: 4 });
+  assert.ok(flat);
+  assert.ok(Math.abs(flat.rows[flat.pocIndex].volume - 50) < 1e-9);
+  assert.ok(Math.abs(flat.totalVolume - 50) < 1e-9);
 });
 
 test('MACD: длины, разогрев, согласованность гистограммы', () => {

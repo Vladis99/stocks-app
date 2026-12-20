@@ -211,7 +211,8 @@ const RANGES = [
 ];
 
 const INDICATOR_DEFS = [
-  { key: 'volume', label: 'Объём', title: 'Гистограмма объёма торгов' },
+  { key: 'volume', label: 'Объём', title: 'Вертикальная гистограмма объёма торгов по свечам' },
+  { key: 'vprofile', label: 'Профиль объёма', title: 'Горизонтальный профиль объёма за видимый диапазон (как Volume Profile / VPVR в TradingView): объём по уровням цены, POC и зона стоимости 70%' },
   { key: 'rsi', label: 'RSI', title: 'Индекс относительной силы (классический период 14)' },
   { key: 'macd', label: 'MACD', title: 'MACD (12, 26, 9): линия, сигнальная, гистограмма' },
   { key: 'ema', label: 'EMA', title: 'EMA 20, 50, 100 и 200 поверх цены' },
@@ -250,7 +251,7 @@ const state = {
   chartStyle: 'candles', // 'line' | 'candles'
   lastChart: null,        // последний ответ /api/chart
   chartGeom: null,       // геометрия отрисовки для ховера
-  indicators: { volume: true, rsi: true, macd: true, ema: true, sma: false, fbma: false },
+  indicators: { volume: true, vprofile: true, rsi: true, macd: true, ema: true, sma: false, fbma: false },
   userGroups: null,     // пользовательские группы: [{id, name, auto, seed?}]
   assign: {},           // symbol -> id группы (нет записи = «Без группы»)
   colOrder: null,       // порядок колонок таблицы
@@ -294,7 +295,7 @@ const colDrag = { key: null };
 /* ================= Чистая логика (public/lib/*) ================= */
 
 const {
-  calcEMA, calcSMA, calcRSI, calcMACD, calcATR,
+  calcEMA, calcSMA, calcRSI, calcMACD, calcATR, calcVolumeProfile,
   findDivergences,
   buildTimeAxis,
   segDist, distToLine, hitDrawing, hitMeasure, hitAnyMeasure, applyDrawDrag,
@@ -2208,6 +2209,11 @@ function renderChart() {
     ? { macd: macdF.macd.slice(i0, i1), signal: macdF.signal.slice(i0, i1), hist: macdF.hist.slice(i0, i1) }
     : null;
   const showVol = ind.volume && vols.some((v) => v != null && v > 0);
+  /* горизонтальный профиль объёма по видимому окну (VPVR); вместе с
+     «скрыть рисунки» прячем наложения поверх цены, как EMA/FBMA */
+  const vprofile = !!ind.vprofile && !overlaysHidden
+    ? calcVolumeProfile(pts, { rows: 24, valueArea: 0.7 })
+    : null;
 
   /* раскладка панелей */
   const pad = { l: 62, r: 72, t: 16, b: 26 };
@@ -2378,6 +2384,91 @@ function renderChart() {
     ctx.lineWidth = 2;
     ctx.lineJoin = 'round';
     ctx.stroke();
+  }
+
+  /* Профиль объёма (VPVR, как Volume Profile в TradingView): горизонтальные
+     полосы объёма по уровням цены за видимое окно у правого края панели.
+     Зелёный — свечи роста, красный — падения; ярче зона стоимости (70%),
+     максимальный уровень (POC) — янтарный пунктир с подписью. */
+  if (vprofile) {
+    const profW = Math.max(64, Math.min(Math.round(iw * 0.28), 240));
+    const xRight = W - pad.r;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(pad.l, priceTop, iw, priceH);
+    ctx.clip();
+    for (let i = 0; i < vprofile.rows.length; i++) {
+      const row = vprofile.rows[i];
+      if (!(row.volume > 0)) continue;
+      const inVA = i >= vprofile.vaLowIndex && i <= vprofile.vaHighIndex;
+      const isPoc = i === vprofile.pocIndex;
+      const w = Math.max(1, (row.volume / vprofile.maxVolume) * profW);
+      const x0 = xRight - w;
+      const yTop = Yp(row.high);
+      const yBot = Yp(row.low);
+      const h = Math.max(1, Math.abs(yBot - yTop) - (Math.abs(yBot - yTop) > 3 ? 1 : 0));
+      const y = Math.min(yTop, yBot);
+      const alpha = isPoc ? 0.72 : inVA ? 0.42 : 0.16;
+      const upW = w * (row.up / row.volume);
+      if (upW > 0) {
+        ctx.fillStyle = `rgba(34, 197, 94, ${alpha})`;
+        ctx.fillRect(x0, y, upW, h);
+      }
+      const dnW = w - upW;
+      if (dnW > 0) {
+        ctx.fillStyle = `rgba(239, 68, 68, ${alpha})`;
+        ctx.fillRect(x0 + upW, y, dnW, h);
+      }
+    }
+    /* границы зоны стоимости */
+    ctx.setLineDash([3, 3]);
+    ctx.strokeStyle = 'rgba(96, 165, 250, 0.55)';
+    ctx.lineWidth = 1;
+    for (const lvl of [vprofile.vaLow, vprofile.vaHigh]) {
+      const y = Yp(lvl);
+      ctx.beginPath();
+      ctx.moveTo(xRight - profW, y);
+      ctx.lineTo(xRight, y);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    /* POC — уровень максимального объёма */
+    const pocY = Yp(vprofile.poc);
+    ctx.setLineDash([6, 4]);
+    ctx.strokeStyle = 'rgba(251, 191, 36, 0.9)';
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.moveTo(pad.l, pocY);
+    ctx.lineTo(xRight, pocY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    const pocLabel = `POC ${numShort(vprofile.poc)}`;
+    ctx.font = 'bold 10px system-ui, sans-serif';
+    const pocW = ctx.measureText(pocLabel).width + 10;
+    const pocLx = xRight - pocW - 4;
+    const pocLy = Math.min(Math.max(pocY - 8, priceTop + 2), priceTop + priceH - 18);
+    roundRect(ctx, pocLx, pocLy, pocW, 16, 4);
+    ctx.fillStyle = 'rgba(251, 191, 36, 0.92)';
+    ctx.fill();
+    ctx.fillStyle = '#0b0f17';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(pocLabel, pocLx + 5, pocLy + 8);
+    ctx.restore();
+
+    /* легенда под легендой средних, чтобы не наезжать */
+    const legend = `Профиль объёма · POC ${numShort(vprofile.poc)} · VA ${numShort(vprofile.vaLow)}–${numShort(vprofile.vaHigh)}`;
+    ctx.font = '10px system-ui, sans-serif';
+    const legX = pad.l + 6;
+    const legY = priceTop + (drawnMa.length ? 19 : 4);
+    const legW = ctx.measureText(legend).width + 10;
+    ctx.fillStyle = 'rgba(10, 14, 22, 0.62)';
+    roundRect(ctx, legX - 3, legY - 1, legW, 15, 4);
+    ctx.fill();
+    ctx.fillStyle = '#93c5fd';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText(legend, legX + 2, legY + 2);
   }
 
   /* облако между парами средних (как в FBMA): зелёное, когда быстрая средняя

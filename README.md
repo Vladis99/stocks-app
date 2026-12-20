@@ -12,7 +12,7 @@
 A dependency-free market dashboard for three sources — **Moscow Exchange (MOEX ISS), SPB Exchange and Yahoo Finance** — in one watchlist.
 
 - **Watchlist** with automatic grouping (indices, RU/US/Asia equities, FX, commodities, crypto), sortable columns and per-group auto-refresh with pause.
-- **Canvas charts** without any charting library: candlesticks or line, intraday to yearly ranges, EMA/RSI/MACD/volume panels, evenly spaced candles (no session holes or glued bars).
+- **Canvas charts** without any charting library: candlesticks or line, intraday to yearly ranges, EMA/RSI/MACD/volume panels, horizontal volume profile (VPVR with POC and value area), evenly spaced candles (no session holes or glued bars).
 - **Drawing tools**: trend lines and horizontal levels, dragged by endpoints or body, persisted per ticker.
 - **Smart symbol input**: type `SBER` or `AAPL` — the server picks the exchange (Yahoo → MOEX → SPB), with explicit `MOEX:` / `SPB:` prefixes, Russian-language search and aliases such as `BRENT` → `BZ=F`.
 
@@ -76,7 +76,14 @@ On Windows you can double-click `scripts\start.cmd` (foreground) or `scripts\sta
   исключаются из голосования, а не считаются «против» — об этом пишется прямо в панели.
   Ознакомительная механика, не инвестиционная рекомендация
 - **Индикаторы на графике** (включаются/выключаются кликом, выбор запоминается):
-  - **Объём** — гистограмма объёма торгов по свечам;
+  - **Объём** — вертикальная гистограмма объёма торгов по свечам;
+  - **Профиль объёма** — горизонтальная гистограмма объёма по уровням цены за
+    видимый диапазон (как **Volume Profile / VPVR** в TradingView): полосы у
+    правого края панели цены, зелёные — свечи роста, красные — падения; ярче
+    выделена **зона стоимости** (70% объёма), **POC** — уровень максимального
+    объёма — показан янтарным пунктиром с подписью и в легенде. Профиль
+    пересчитывается при зуме и сдвиге окна; в режиме «Скрыть рисунки» скрывается
+    вместе с EMA/SMA/FBMA;
   - **RSI (14)** — как в TradingView: тонкая фиолетовая линия RSI,
     зона 30–70 с лёгкой заливкой, пунктирные уровни 30/50/70, подписи шкалы
     справа (20…70) и значение в заголовке панели; шкала подстраивается под
@@ -304,7 +311,7 @@ stocks-app/
 │   ├── styles.css     # тёмная тема
 │   ├── app.js         # UI и оркестрация: state → renderAll(), события, canvas
 │   └── lib/           # ЧИСТАЯ логика (без DOM), тестируется в Node
-│       ├── indicators.js  # EMA, SMA, ATR, RSI(14), MACD
+│       ├── indicators.js  # EMA, SMA, ATR, RSI(14), MACD, профиль объёма (VPVR)
 │       ├── divergence.js  # пивоты и дивергенции цены/RSI
 │       ├── axis.js        # равномерный шаг свечей; время ↔ пиксели (инвариантна к зуму)
 │       ├── drawing.js     # геометрия линий: хит-тест, перетаскивание

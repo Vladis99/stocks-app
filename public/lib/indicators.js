@@ -109,5 +109,128 @@
     return { macd, signal, hist };
   }
 
-  return { calcEMA, calcSMA, calcRSI, calcMACD, calcATR };
+  /**
+   * Горизонтальный профиль объёма по уровням цены (как Volume Profile / VPVR
+   * в TradingView): объём каждой свечи раскладывается по строкам цены
+   * пропорционально пересечению диапазона low–high свечи со строкой.
+   * Отдельно копится объём свечей роста (up) и падения (down), чтобы полосы
+   * можно было красить по направлению.
+   *
+   * @param {Array} points свечи [ts, close, volume, open, high, low]
+   * @param {Object} [opts] { rows = 24, valueArea = 0.7 }
+   * @returns {Object|null} null, если положительных объёмов нет
+   */
+  function calcVolumeProfile(points, opts) {
+    opts = opts || {};
+    const rowsN = Math.max(2, Math.min(200, Math.floor(Number(opts.rows) || 24)));
+    const vaFrac = opts.valueArea != null ? Number(opts.valueArea) : 0.7;
+    if (!Array.isArray(points) || !points.length) return null;
+
+    const bars = [];
+    let pMin = Infinity, pMax = -Infinity, total = 0;
+    for (let i = 0; i < points.length; i++) {
+      const p = points[i];
+      if (!p || p.length < 2) continue;
+      const close = Number(p[1]);
+      if (!Number.isFinite(close)) continue;
+      const rawVol = p.length > 2 && p[2] != null ? Number(p[2]) : 0;
+      const vol = Number.isFinite(rawVol) && rawVol > 0 ? rawVol : 0;
+      let high = p.length > 4 && p[4] != null ? Number(p[4]) : close;
+      let low = p.length > 5 && p[5] != null ? Number(p[5]) : close;
+      if (!Number.isFinite(high)) high = close;
+      if (!Number.isFinite(low)) low = close;
+      if (high < low) { const t = high; high = low; low = t; }
+      const open = p.length > 3 && p[3] != null ? Number(p[3]) : null;
+      let up;
+      if (open != null && Number.isFinite(open)) up = close >= open;
+      else {
+        const prev = i > 0 && points[i - 1] ? Number(points[i - 1][1]) : null;
+        up = prev != null && Number.isFinite(prev) ? close >= prev : true;
+      }
+      total += vol;
+      if (low < pMin) pMin = low;
+      if (high > pMax) pMax = high;
+      bars.push({ low, high, close, vol, up });
+    }
+    if (!bars.length || total <= 0) return null;
+    if (!(pMax > pMin)) {
+      const eps = Math.abs(pMax) * 0.001 || 1;
+      pMin -= eps; pMax += eps;
+    }
+    const step = (pMax - pMin) / rowsN;
+    const rows = [];
+    for (let i = 0; i < rowsN; i++) {
+      rows.push({
+        low: pMin + step * i,
+        high: pMin + step * (i + 1),
+        mid: pMin + step * (i + 0.5),
+        volume: 0,
+        up: 0,
+        down: 0,
+      });
+    }
+    const add = (row, v, isUp) => {
+      row.volume += v;
+      if (isUp) row.up += v; else row.down += v;
+    };
+    for (const b of bars) {
+      if (b.vol <= 0) continue;
+      const span = b.high - b.low;
+      if (span <= 0) {
+        let idx = Math.floor((b.close - pMin) / step);
+        idx = Math.max(0, Math.min(rowsN - 1, idx));
+        add(rows[idx], b.vol, b.up);
+        continue;
+      }
+      for (let r = 0; r < rowsN; r++) {
+        const lo = Math.max(b.low, rows[r].low);
+        const hi = Math.min(b.high, rows[r].high);
+        if (hi > lo) add(rows[r], b.vol * ((hi - lo) / span), b.up);
+      }
+    }
+
+    /* POC — строка с максимальным объёмом; при равенстве — ближе к последней цене */
+    const lastClose = bars[bars.length - 1].close;
+    let pocIndex = 0, maxVolume = -1;
+    for (let i = 0; i < rowsN; i++) {
+      const v = rows[i].volume;
+      if (v > maxVolume + 1e-9) {
+        maxVolume = v; pocIndex = i;
+      } else if (Math.abs(v - maxVolume) <= 1e-9
+        && Math.abs(rows[i].mid - lastClose) < Math.abs(rows[pocIndex].mid - lastClose)) {
+        pocIndex = i;
+      }
+    }
+
+    /* Зона стоимости: расширяем от POC вверх/вниз, каждый раз берём соседнюю
+       строку с большим объёмом, пока не наберём valueArea (по умолчанию 70%). */
+    let vaLo = pocIndex, vaHi = pocIndex;
+    let included = rows[pocIndex].volume;
+    const target = total * vaFrac;
+    while (included < target && (vaLo > 0 || vaHi < rowsN - 1)) {
+      const above = vaHi < rowsN - 1 ? rows[vaHi + 1].volume : -1;
+      const below = vaLo > 0 ? rows[vaLo - 1].volume : -1;
+      if (above < 0 && below < 0) break;
+      if (above >= below) { vaHi++; included += rows[vaHi].volume; }
+      else { vaLo--; included += rows[vaLo].volume; }
+    }
+
+    return {
+      rows,
+      min: pMin,
+      max: pMax,
+      step,
+      totalVolume: total,
+      maxVolume,
+      pocIndex,
+      poc: rows[pocIndex].mid,
+      vaLowIndex: vaLo,
+      vaHighIndex: vaHi,
+      vaLow: rows[vaLo].low,
+      vaHigh: rows[vaHi].high,
+      valueAreaVolume: included,
+    };
+  }
+
+  return { calcEMA, calcSMA, calcRSI, calcMACD, calcATR, calcVolumeProfile };
 });
