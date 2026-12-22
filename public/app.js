@@ -104,8 +104,8 @@ function numFull(v) {
 /* ================= Состояние ================= */
 
 const DEFAULT_SYMBOLS = ['AAPL', 'NVDA', 'MOEX:IMOEX', 'MOEX:SBER', 'MOEX:GAZP', 'BABA', '0700.HK', 'BTC-USD', 'BR1!', 'MX1!', 'USD000UTSTOM', 'CNYRUB_TOM'];
-const SUGGESTED_SYMBOLS = ['SPY', 'MSFT', 'TSLA', 'MOEX:YDEX', 'GC=F'];
-const POPULAR = ['AAPL', 'NVDA', 'MSFT', 'TSLA', 'SPY', 'MOEX:IMOEX', 'MOEX:SBER', 'MOEX:GAZP', 'MOEX:YDEX', 'SPB:TSLA', 'BABA', '0700.HK', '000001.SS', 'MX1!', 'BR1!', 'USD000UTSTOM', 'CNYRUB_TOM', 'EURUSD=X', 'USDCNY=X', 'BTC-USD', 'ETH-USD', 'BZ=F', 'GC=F'];
+const SUGGESTED_SYMBOLS = ['SPY', 'MSFT', 'TSLA', 'MOEX:YDEX', 'GC=F', 'NQ1!'];
+const POPULAR = ['AAPL', 'NVDA', 'MSFT', 'TSLA', 'SPY', 'MOEX:IMOEX', 'MOEX:SBER', 'MOEX:GAZP', 'MOEX:YDEX', 'SPB:TSLA', 'BABA', '0700.HK', '000001.SS', 'MX1!', 'BR1!', 'NQ1!', 'USD000UTSTOM', 'CNYRUB_TOM', 'EURUSD=X', 'USDCNY=X', 'BTC-USD', 'ETH-USD', 'BZ=F', 'GC=F'];
 const LS_SYMBOLS = 'stocks-app.watchlist.v1';
 const LS_WATCHLIST_REV = 'stocks-app.watchlist.rev';
 const LS_INTERVAL = 'stocks-app.interval.v1';
@@ -2131,6 +2131,37 @@ function toggleDrawingsHidden() {
   if (state.lastChart) renderChart();
 }
 
+/** Удалить рисунок/уровень/линейку под точкой (px, py) — клавиша Delete. */
+function deleteDrawingAt(px, py) {
+  const g = state.chartGeom;
+  if (!g || !state.drawings || state.drawingsHidden) return false;
+  const mHit = hitAnyMeasure(g, state.measures, px, py);
+  if (mHit) {
+    state.measures = state.measures.filter((m) => m !== mHit.measure);
+    state.measureAnchor = null;
+    state.suppressDrawClick = false;
+    renderChart();
+    return true;
+  }
+  let best = null, bestD = 9;
+  state.drawings.levels.forEach((lv, i) => {
+    const d = Math.abs(g.Yp(lv.p) - py);
+    if (py >= g.priceTop && py <= g.priceTop + g.priceH && d < bestD) {
+      bestD = d;
+      best = { kind: 'levels', i };
+    }
+  });
+  state.drawings.lines.forEach((L, i) => {
+    const d = distToLine(g, L, px, py);
+    if (d < bestD) { bestD = d; best = { kind: 'lines', i }; }
+  });
+  if (!best) return false;
+  state.drawings[best.kind].splice(best.i, 1);
+  saveDrawings();
+  renderChart();
+  return true;
+}
+
 /** Пиксели -> (время, цена) по геометрии графика. */
 function geomToData(g, px, py) {
   const x = Math.min(Math.max(px, g.pad.l), g.pad.l + g.iw);
@@ -4086,7 +4117,7 @@ function buildIndicatorBar() {
 
   const measureBtn = el('button', 'ind-btn tool-btn', '📏');
   measureBtn.dataset.tool = 'measure';
-  measureBtn.title = 'Измерить: два клика — рамка с процентами, дельтой и числом свечей; рамка и углы перетаскиваются, Ctrl+перетаскивание — копия, ПКМ — убрать';
+  measureBtn.title = 'Измерить: два клика — рамка с процентами, дельтой и числом свечей; рамка и углы перетаскиваются, Ctrl+перетаскивание — копия, ПКМ или Delete — убрать';
   measureBtn.addEventListener('click', () => setDrawTool(state.drawTool === 'measure' ? null : 'measure'));
   bar.appendChild(measureBtn);
 
@@ -4676,7 +4707,7 @@ function bindEvents() {
           t2: d.t, p2: d.p,
         });
         state.measureAnchor = null;
-        toast('Линейка создана · Ctrl+перетаскивание — копия, ПКМ — убрать');
+        toast('Линейка создана · Ctrl+перетаскивание — копия, ПКМ или Delete — убрать');
       } else {
         state.measureAnchor = { t: d.t, p: d.p };
       }
@@ -4688,7 +4719,7 @@ function bindEvents() {
       saveDrawings();
       state.drawCursor = null;
       renderChart();
-      toast('Уровень добавлен · Ctrl+перетаскивание — копия · ПКМ — удалить');
+      toast('Уровень добавлен · Ctrl+перетаскивание — копия · ПКМ или Delete — удалить');
       return;
     }
     state.drawPts.push({ t: d.t, p: d.p });
@@ -4699,7 +4730,7 @@ function bindEvents() {
       });
       state.drawPts = [];
       saveDrawings();
-      toast('Линия построена · Ctrl+перетаскивание — копия · ПКМ — удалить');
+      toast('Линия построена · Ctrl+перетаскивание — копия · ПКМ или Delete — удалить');
     }
     renderChart();
   });
@@ -4784,6 +4815,17 @@ function bindEvents() {
   }
 
   document.addEventListener('keydown', (e) => {
+    const t = e.target;
+    const editable = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA'
+      || t.tagName === 'SELECT' || t.isContentEditable);
+    if (e.key === 'Delete') {
+      if (editable) return;
+      if (!$('#alertForm').hidden || !$('#ruleDialog').hidden) return;
+      if (hover.x != null && hover.y != null && state.drawings && !state.drawingsHidden) {
+        if (deleteDrawingAt(hover.x, hover.y)) e.preventDefault();
+      }
+      return;
+    }
     if (e.key === 'Escape') {
       if (!$('#alertForm').hidden) closeAlertForm();
       if (!$('#ruleDialog').hidden) closeRuleDialog();
@@ -4802,11 +4844,11 @@ function init() {
   symbols = symbols.map((s) => String(s).replace(/\.ME$/i, ''));
   /* одноразовое пополнение списка новыми подходящими тикерами (не перетирает
      ручные правки: добавляем только отсутствующие, флаг в localStorage) */
-  if (Number(loadLS(LS_WATCHLIST_REV, 0)) < 2) {
+  if (Number(loadLS(LS_WATCHLIST_REV, 0)) < 3) {
     for (const s of SUGGESTED_SYMBOLS) {
       if (!symbols.includes(s)) symbols.push(s);
     }
-    saveLS(LS_WATCHLIST_REV, 2);
+    saveLS(LS_WATCHLIST_REV, 3);
     saveLS(LS_SYMBOLS, symbols);
   }
   state.symbols = symbols;

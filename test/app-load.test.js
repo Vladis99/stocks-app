@@ -67,6 +67,7 @@ test('app.js загружается после lib и видит модули', 
   assert.equal(typeof ctx.renderAll, 'function', 'renderAll не определён');
   assert.equal(typeof ctx.applyQuotes, 'function', 'applyQuotes не определён');
   assert.equal(typeof ctx.refreshChartSilent, 'function');
+  assert.equal(typeof ctx.deleteDrawingAt, 'function', 'deleteDrawingAt не определён');
 });
 
 test('index.html подключает модули ДО app.js', () => {

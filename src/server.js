@@ -242,7 +242,7 @@ function resolveSymbolAlias(raw) {
 const TV_EXCHANGES = {
   MOEX: 'moex', SPB: 'spb',
   SPBFUT: 'forts', RUS: 'forts', FORTS: 'forts',
-  NYMEX: 'fut', COMEX: 'fut', CBOT: 'fut', CME: 'fut', ICEUS: 'fut', NYBOT: 'fut', EUREX: 'fut',
+  NYMEX: 'fut', COMEX: 'fut', CBOT: 'fut', CME: 'fut', CME_MINI: 'fut', ICEUS: 'fut', NYBOT: 'fut', EUREX: 'fut',
   FX: 'fx', FX_IDC: 'fx', OANDA: 'fx', FOREXCOM: 'fx',
   TVC: 'tvc',
   NASDAQ: 'us', NYSE: 'us', AMEX: 'us', ARCA: 'us', CBOE: 'us', OTC: 'us', BATS: 'us',
@@ -288,7 +288,10 @@ function fromTvSymbol(raw) {
   if (kind === 'fut') {
     /* NYMEX:CL1! -> CL=F, COMEX:GC1! -> GC=F, NYMEX:CLZ6 -> CL=F */
     const cont = /^([A-Z0-9]{1,6})1!$/.exec(ticker);
-    if (cont) return `${cont[1]}=F`;
+    if (cont) {
+      if (ticker === 'NQ1!') return 'NQ1!'; /* наш непрерывный NQ1! (Yahoo NQ=F) */
+      return `${cont[1]}=F`;
+    }
     if (ticker.endsWith('=F')) return ticker;
     const contract = /^([A-Z]{1,3})[FGHJKMNQUVXZ]\d{1,2}$/.exec(ticker);
     if (contract) return `${contract[1]}=F`;
@@ -1258,6 +1261,20 @@ const CONTINUOUS_FUTURES = {
     search: /^(br|brent|нефт)/i,
     searchName: 'Фьючерс Brent — нефть (склейка контрактов)',
   },
+  /* E-mini Nasdaq-100: Yahoo отдаёт непрерывный NQ=F; держим тикер NQ1! как есть */
+  'NQ1!': {
+    symbol: 'NQ1!',
+    category: 'index',
+    currency: 'USD',
+    exchange: 'CME · Yahoo Finance',
+    shortName: () => 'Фьючерс Nasdaq-100 · NQ1!',
+    fullName: 'Фьючерс на Nasdaq-100 (E-mini NQ), непрерывный',
+    historyName: 'Фьючерс Nasdaq-100 · NQ1! (непрерывный)',
+    rollNote: 'непрерывный фьючерс Yahoo (NQ=F)',
+    yahooTicker: 'NQ=F',
+    search: /^(nq|nasdaq|наздак|энкью)/i,
+    searchName: 'Фьючерс Nasdaq-100 — NQ1! (непрерывный)',
+  },
 };
 
 /** Котировка непрерывного тикера: текущий фронт-контракт с FORTS. */
@@ -1641,8 +1658,25 @@ async function getQuoteCore(raw) {
   const rawUp = String(raw).toUpperCase();
   const parsed = parseSymbol(rawUp);
 
-  /* непрерывные фьючерсы FORTS: MX1! (MIX), BR1! (Brent) */
+  /* непрерывные фьючерсы FORTS: MX1! (MIX), BR1! (Brent); NQ1! — через Yahoo */
   const cf = CONTINUOUS_FUTURES[rawUp];
+  if (cf && cf.yahooTicker) {
+    try {
+      const q = await yahooQuote(cf.yahooTicker);
+      return {
+        ...q,
+        symbol: rawUp,
+        category: cf.category || q.category,
+        name: cf.shortName ? cf.shortName({}) : cf.historyName,
+        fullName: cf.fullName || q.fullName,
+        exchange: cf.exchange || q.exchange,
+      };
+    } catch (err) {
+      if (err.code === 'NOT_FOUND') return { symbol: rawUp, notFound: true };
+      log(`Yahoo недоступен для ${rawUp}: ${err.message}`);
+      return { symbol: rawUp, unavailable: true, source: 'YF', exchange: cf.exchange };
+    }
+  }
   if (cf) {
     try {
       return await cfQuote(cf);
@@ -1748,9 +1782,17 @@ async function getHistoryBeforeCore(raw, range, beforeTs) {
   const rawUp = fromTvSymbol(raw) || String(raw).toUpperCase();
   const parsed = parseSymbol(rawUp);
   const rng = RANGES.includes(range) ? range : '4h';
-  /* непрерывные фьючерсы склеиваются backward-adjustment от свежих сегментов;
-     догрузка старого куска без пересчёта всей склейки небезопасна */
-  if (CONTINUOUS_FUTURES[rawUp]) {
+  /* непрерывные фьючерсы: NQ1! (Yahoo) умеет догрузку, FORTS-склейка — нет */
+  const cf = CONTINUOUS_FUTURES[rawUp];
+  if (cf && cf.yahooTicker) {
+    try {
+      const data = await yahooHistoryBefore(cf.yahooTicker, rng, beforeTs);
+      return { symbol: rawUp, range: rng, chartSource: 'Yahoo Finance', points: data.points };
+    } catch {
+      return { symbol: rawUp, range: rng, points: [] };
+    }
+  }
+  if (cf) {
     return { symbol: rawUp, range: rng, points: [] };
   }
   if (parsed.source === 'MOEX') {
@@ -1789,8 +1831,30 @@ async function getHistoryCore(raw, range) {
 
   const canonical = rng === '4h' ? '4h' : null;
 
-  /* непрерывные фьючерсы FORTS */
+  /* непрерывные фьючерсы: FORTS (MX1!, BR1!) и Yahoo (NQ1!) */
   const cf = CONTINUOUS_FUTURES[rawUp];
+  if (cf && cf.yahooTicker) {
+    try {
+      const data = await yahooHistory(cf.yahooTicker, rng);
+      if (rng === '4h') data.points = aggregate4h(data.points);
+      return {
+        symbol: rawUp, range: rng,
+        interval: canonical || (YF_RANGE[rng] || YF_RANGE['1mo']).interval,
+        chartSource: 'Yahoo Finance',
+        ...data,
+        name: cf.historyName || data.name,
+        fullName: cf.fullName || data.fullName,
+      };
+    } catch (err) {
+      if (err.code === 'NOT_FOUND') {
+        const nf = notFoundErr(`Тикер ${rawUp} не найден`);
+        nf.status = 404;
+        throw nf;
+      }
+      log(`История ${rawUp} недоступна: ${err.message}`);
+      throw httpErr(503, `Yahoo Finance недоступен: ${err.message}`);
+    }
+  }
   if (cf) {
     try {
       const data = await cfHistory(cf, rng);
