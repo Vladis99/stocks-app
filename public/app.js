@@ -104,8 +104,8 @@ function numFull(v) {
 /* ================= Состояние ================= */
 
 const DEFAULT_SYMBOLS = ['AAPL', 'NVDA', 'MOEX:IMOEX', 'MOEX:SBER', 'MOEX:GAZP', 'BABA', '0700.HK', 'BTC-USD', 'BR1!', 'MX1!', 'USD000UTSTOM', 'CNYRUB_TOM'];
-const SUGGESTED_SYMBOLS = ['SPY', 'MSFT', 'TSLA', 'MOEX:YDEX', 'GC=F', 'NQ1!'];
-const POPULAR = ['AAPL', 'NVDA', 'MSFT', 'TSLA', 'SPY', 'MOEX:IMOEX', 'MOEX:SBER', 'MOEX:GAZP', 'MOEX:YDEX', 'SPB:TSLA', 'BABA', '0700.HK', '000001.SS', 'MX1!', 'BR1!', 'NQ1!', 'USD000UTSTOM', 'CNYRUB_TOM', 'EURUSD=X', 'USDCNY=X', 'BTC-USD', 'ETH-USD', 'BZ=F', 'GC=F'];
+const SUGGESTED_SYMBOLS = ['SPY', 'MSFT', 'TSLA', 'MOEX:YDEX', 'GC=F', 'NQ1!', 'HSI1!'];
+const POPULAR = ['AAPL', 'NVDA', 'MSFT', 'TSLA', 'SPY', 'MOEX:IMOEX', 'MOEX:SBER', 'MOEX:GAZP', 'MOEX:YDEX', 'SPB:TSLA', 'BABA', '0700.HK', '000001.SS', 'MX1!', 'BR1!', 'NQ1!', 'HSI1!', 'USD000UTSTOM', 'CNYRUB_TOM', 'EURUSD=X', 'USDCNY=X', 'BTC-USD', 'ETH-USD', 'BZ=F', 'GC=F'];
 const LS_SYMBOLS = 'stocks-app.watchlist.v1';
 const LS_WATCHLIST_REV = 'stocks-app.watchlist.rev';
 const LS_INTERVAL = 'stocks-app.interval.v1';
@@ -4844,11 +4844,11 @@ function init() {
   symbols = symbols.map((s) => String(s).replace(/\.ME$/i, ''));
   /* одноразовое пополнение списка новыми подходящими тикерами (не перетирает
      ручные правки: добавляем только отсутствующие, флаг в localStorage) */
-  if (Number(loadLS(LS_WATCHLIST_REV, 0)) < 3) {
+  if (Number(loadLS(LS_WATCHLIST_REV, 0)) < 4) {
     for (const s of SUGGESTED_SYMBOLS) {
       if (!symbols.includes(s)) symbols.push(s);
     }
-    saveLS(LS_WATCHLIST_REV, 3);
+    saveLS(LS_WATCHLIST_REV, 4);
     saveLS(LS_SYMBOLS, symbols);
   }
   state.symbols = symbols;

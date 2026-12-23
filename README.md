@@ -212,7 +212,7 @@ On Windows you can double-click `scripts\start.cmd` (foreground) or `scripts\sta
   до 2014 года)
 - **Стартовый список наблюдения** пополнен полезными тикерами: к базовым добавлены
   `SPY` (S&P 500 ETF), `MSFT`, `TSLA`, `MOEX:YDEX`, `GC=F` (золото),
-  `NQ1!` (фьючерс Nasdaq-100) — один раз
+  `NQ1!` (фьючерс Nasdaq-100), `HSI1!` (фьючерс Hang Seng) — один раз
   при обновлении, без перезаписи ручных правок списка
 - **Стрелка у цены**: зелёная ▲ / красная ▼ сразу после значения — направление
   за торговую сессию (для инструментов без сессии — за последний торговый день).
@@ -247,7 +247,7 @@ On Windows you can double-click `scripts\start.cmd` (foreground) or `scripts\sta
 | `NASDAQ:AAPL`, `NYSE:IBM` | Yahoo | биржевой префикс отбрасывается |
 | `HKEX:700`, `SSE:600519` | Yahoo | локальный рынок → `0700.HK`, `600519.SS` |
 | `BINANCE:BTCUSDT` | Yahoo | крипто-пара → `BTC-USD` |
-| `HSI1!` | Yahoo | псевдоним TradingView → `^HSI` (Hang Seng, спот-индекс) |
+| `HSI1!` | HKFE · Yahoo | **непрерывный фьючерс Hang Seng**: Yahoo не отдаёт фьючерсы Гонконга, поэтому данные — спот-индекс `^HSI`, но тикер остаётся отдельным `HSI1!`; история догружается колесом |
 | `USDRUBF`, `EURRUBF` | Yahoo | непрерывные валютные фьючерсы → `USDRUB=X`, `EURRUB=X` |
 | `BRENT`, `BRENTOIL`, `НЕФТЬ`, `UKOIL` | Yahoo | Brent → `BZ=F` |
 | `WTI`, `USOIL`, `OIL`, `CRUDE` | Yahoo | WTI → `CL=F` (в TradingView `OIL` — это WTI, Brent там `UKOIL`) |

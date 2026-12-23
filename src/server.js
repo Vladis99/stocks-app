@@ -167,7 +167,7 @@ const MOEX_PREDECESSORS = {
 const SYMBOL_ALIASES = new Map(Object.entries({
   IRUS2: { to: 'MOEX:MCFTR', label: 'Индекс МосБиржи полной доходности (MCFTR)' },
   'MOEX:IRUS2': { to: 'MOEX:MCFTR', label: 'Индекс МосБиржи полной доходности (MCFTR)' },
-  'HSI1!': { to: '^HSI', label: 'Hang Seng — спот-индекс вместо фьючерса' },
+
   BRENT: { to: 'BZ=F', label: 'Brent Crude Oil' },
   BRENTOIL: { to: 'BZ=F', label: 'Brent Crude Oil' },
   НЕФТЬ: { to: 'BZ=F', label: 'Brent Crude Oil' },
@@ -242,7 +242,7 @@ function resolveSymbolAlias(raw) {
 const TV_EXCHANGES = {
   MOEX: 'moex', SPB: 'spb',
   SPBFUT: 'forts', RUS: 'forts', FORTS: 'forts',
-  NYMEX: 'fut', COMEX: 'fut', CBOT: 'fut', CME: 'fut', CME_MINI: 'fut', ICEUS: 'fut', NYBOT: 'fut', EUREX: 'fut',
+  NYMEX: 'fut', COMEX: 'fut', CBOT: 'fut', CME: 'fut', CME_MINI: 'fut', HKFE: 'fut', ICEUS: 'fut', NYBOT: 'fut', EUREX: 'fut',
   FX: 'fx', FX_IDC: 'fx', OANDA: 'fx', FOREXCOM: 'fx',
   TVC: 'tvc',
   NASDAQ: 'us', NYSE: 'us', AMEX: 'us', ARCA: 'us', CBOE: 'us', OTC: 'us', BATS: 'us',
@@ -290,6 +290,7 @@ function fromTvSymbol(raw) {
     const cont = /^([A-Z0-9]{1,6})1!$/.exec(ticker);
     if (cont) {
       if (ticker === 'NQ1!') return 'NQ1!'; /* наш непрерывный NQ1! (Yahoo NQ=F) */
+      if (ticker === 'HSI1!') return 'HSI1!'; /* наш непрерывный HSI1! (данные ^HSI) */
       return `${cont[1]}=F`;
     }
     if (ticker.endsWith('=F')) return ticker;
@@ -1275,6 +1276,21 @@ const CONTINUOUS_FUTURES = {
     search: /^(nq|nasdaq|наздак|энкью)/i,
     searchName: 'Фьючерс Nasdaq-100 — NQ1! (непрерывный)',
   },
+  /* Hang Seng: Yahoo не отдаёт фьючерс, поэтому берём спот-индекс ^HSI,
+     но держим отдельный тикер HSI1! (как в TradingView) */
+  'HSI1!': {
+    symbol: 'HSI1!',
+    category: 'index',
+    currency: 'HKD',
+    exchange: 'HKFE · Yahoo Finance (данные ^HSI)',
+    shortName: () => 'Фьючерс Hang Seng · HSI1!',
+    fullName: 'Фьючерс на индекс Hang Seng (HSI), непрерывный (данные спот-индекса ^HSI)',
+    historyName: 'Фьючерс Hang Seng · HSI1! (данные ^HSI)',
+    rollNote: 'данные спот-индекса ^HSI (фьючерсы Yahoo не отдаёт)',
+    yahooTicker: '^HSI',
+    search: /^(hsi|hang\s*seng|ханг|хенг|хси|хсери)/i,
+    searchName: 'Фьючерс Hang Seng — HSI1! (непрерывный)',
+  },
 };
 
 /** Котировка непрерывного тикера: текущий фронт-контракт с FORTS. */
@@ -1669,6 +1685,7 @@ async function getQuoteCore(raw) {
         category: cf.category || q.category,
         name: cf.shortName ? cf.shortName({}) : cf.historyName,
         fullName: cf.fullName || q.fullName,
+        currency: cf.currency || q.currency,
         exchange: cf.exchange || q.exchange,
       };
     } catch (err) {
@@ -1844,6 +1861,7 @@ async function getHistoryCore(raw, range) {
         ...data,
         name: cf.historyName || data.name,
         fullName: cf.fullName || data.fullName,
+        currency: cf.currency || data.currency,
       };
     } catch (err) {
       if (err.code === 'NOT_FOUND') {
