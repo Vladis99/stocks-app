@@ -1418,6 +1418,14 @@ function appendLiveBar(points, price, lastTradeTs, stepMs) {
   if (!points.length) return points;
   const bucket = Math.floor(Date.now() / stepMs) * stepMs;
   const lastTs = points[points.length - 1][0];
+  if (bucket === lastTs) {
+    /* текущий бар уже есть (ISS отдал его с задержкой) — обновляем его хвост */
+    const last = points[points.length - 1];
+    last[1] = price;
+    if (last[4] == null || price > last[4]) last[4] = price;
+    if (last[5] == null || price < last[5]) last[5] = price;
+    return points;
+  }
   if (bucket <= lastTs) return points;
   const prevClose = points[points.length - 1][1];
   points.push([
@@ -1567,7 +1575,8 @@ function mxSegments(fromTs) {
   const quarters = [];
   const d0 = new Date(fromTs);
   d0.setUTCMonth(d0.getUTCMonth() - 6);
-  for (let y = d0.getUTCFullYear() - 1; y <= d0.getUTCFullYear() + 2; y++) {
+  const endY = Math.max(d0.getUTCFullYear() + 2, new Date(now).getUTCFullYear() + 3);
+  for (let y = d0.getUTCFullYear() - 1; y <= endY; y++) {
     for (const m0 of MX_ROLL_MONTHS) quarters.push({ y, m0 });
   }
   quarters.sort((a, b) => mxRollTs(a.y, a.m0) - mxRollTs(b.y, b.m0));
@@ -1655,7 +1664,8 @@ function brSegments(fromTs) {
   const out = [];
   const months = [];
   const d0 = new Date(fromTs);
-  for (let y = d0.getUTCFullYear() - 1; y <= d0.getUTCFullYear() + 2; y++) {
+  const endY = Math.max(d0.getUTCFullYear() + 2, new Date(now).getUTCFullYear() + 3);
+  for (let y = d0.getUTCFullYear() - 1; y <= endY; y++) {
     for (let m0 = 0; m0 < 12; m0++) months.push({ y, m0 });
   }
   months.sort((a, b) => brRollTs(a.y, a.m0) - brRollTs(b.y, b.m0));
@@ -1983,9 +1993,22 @@ async function spbQuoteFull(ticker) {
   }
 
   if (base.price != null) {
-    base.spark = await spbFallbackSpark(ticker).catch(() => base.spark);
-    base.sparkHour = await spbFallbackSparkHour(ticker).catch(() => []);
-    base.spark4h = await spbFallbackSpark4h(ticker).catch(() => []);
+    const [mq, spark, sparkHour, spark4h] = await Promise.all([
+      moexQuote(ticker).catch(() => null),
+      spbFallbackSpark(ticker).catch(() => base.spark),
+      spbFallbackSparkHour(ticker).catch(() => []),
+      spbFallbackSpark4h(ticker).catch(() => []),
+    ]);
+    /* СПБ не отдаёт изменение к прошлому закрытию (− в diffCurClose) —
+       берём прошлое закрытие с МосБиржи, цену оставляем СПБ */
+    if (mq && mq.previousClose != null) {
+      base.previousClose = mq.previousClose;
+      base.change = round2(base.price - mq.previousClose);
+      base.changePercent = round2((base.change / mq.previousClose) * 100);
+    }
+    base.spark = spark;
+    base.sparkHour = sparkHour;
+    base.spark4h = spark4h;
     return base;
   }
 
@@ -2351,7 +2374,16 @@ async function getHistoryCore(raw, range) {
   if (cf) {
     try {
       const data = await cfHistory(cf, rng);
+      /* внутридневные свечи FORTS дополняем живым баром из текущей котировки */
+      if (rng === '1d' || rng === '1h' || rng === '4h') {
+        try {
+          const q = await cfQuote(cf);
+          const stepMs = rng === '1d' ? 10 * 60_000 : 60 * 60_000;
+          appendLiveBar(data.points, q.price, q.marketTime, stepMs);
+        } catch { /* без живого бара */ }
+      }
       if (rng === '4h') data.points = aggregate4h(data.points);
+      if (data.points.length) data.price = data.points[data.points.length - 1][1];
       return {
         symbol: rawUp, range: rng,
         interval: canonical || (MOEX_RANGE[rng] || MOEX_RANGE['1mo']).label,

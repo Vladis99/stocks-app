@@ -2270,6 +2270,17 @@ function renderChart() {
   /* окно просмотра (зум/сдвиг) по полному массиву свечей;
      индикаторы считаются по всем свечам, отрисовка — по окну */
   const full = r.points;
+  /* живая цена: подтягиваем последнюю точку к текущей котировке, чтобы
+     шапка, красный пунктир и последняя свеча всегда совпадали (все тикеры/ТФ) */
+  const liveQ = state.quotes && (state.quotes.get(state.selected) || state.quotes.get(r.symbol));
+  if (liveQ && liveQ.price != null && !liveQ.notFound && !liveQ.unavailable && full.length) {
+    const lastPt = full[full.length - 1];
+    if (lastPt[1] !== liveQ.price) {
+      lastPt[1] = liveQ.price;
+      if (lastPt[4] != null && liveQ.price > lastPt[4]) lastPt[4] = liveQ.price;
+      if (lastPt[5] != null && liveQ.price < lastPt[5]) lastPt[5] = liveQ.price;
+    }
+  }
   let i0 = 0, i1 = full.length;
   if (state.view) {
     i0 = Math.max(0, Math.min(state.view[0], Math.max(0, full.length - 15)));
