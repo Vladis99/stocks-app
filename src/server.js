@@ -490,9 +490,12 @@ const HKEX_MONTH_CODES = ['F', 'G', 'H', 'J', 'K', 'M', 'N', 'Q', 'U', 'V', 'X',
 const HKEX_HSI_FUT_START = Date.UTC(2024, 8, 1); /* плотные дневные свечи HKEX доступны с сен 2024 */
 const HKEX_CONTRACT_TTL = 4 * 3600_000;
 const HKEX_QUOTE_TTL = 15_000;
+const HKEX_INTRADAY_TTL = 60_000;
 let hkexToken = HKEX_TOKEN_FALLBACK;
 let hkexSpotShiftCache = null; /* { at, shift } */
 let hkexHsiQuoteCache = { at: 0, data: null };
+let hkexIntradayCache = { at: 0, ric: '', points: [] };
+let hkexBasisCache = { at: 0, shift: 0 };
 const hkexContractCache = new Map(); /* ric -> { at, points } */
 
 async function hkexFetchTokenFromPage() {
@@ -710,6 +713,30 @@ function hkexNum(v) {
   return Number.isFinite(n) ? n : null;
 }
 
+/** Внутридневные 5-минутные точки фронт-контракта HKEX (за ~5 дней). */
+async function hkexIntradayPoints(ric) {
+  if (!ric) return [];
+  if (hkexIntradayCache.ric === ric && Date.now() - hkexIntradayCache.at < HKEX_INTRADAY_TTL) {
+    return hkexIntradayCache.points;
+  }
+  const data = await hkexApi('getchartdata2', { hchart: '1', span: '2', int: '1', ric });
+  const rows = Array.isArray(data.datalist) ? data.datalist : [];
+  const seen = new Set();
+  const points = [];
+  for (const row of rows) {
+    if (!Array.isArray(row) || row.length < 5) continue;
+    const ts = Number(row[0]);
+    const close = Number(row[4]);
+    if (!Number.isFinite(ts) || !Number.isFinite(close) || close <= 0) continue;
+    if (seen.has(ts)) continue;
+    seen.add(ts);
+    points.push([ts, close]);
+  }
+  points.sort((a, b) => a[0] - b[0]);
+  hkexIntradayCache = { at: Date.now(), ric, points };
+  return points;
+}
+
 /** Котировка фронт-месячного фьючерса HSI с HKEX. */
 async function hkexHsiQuote() {
   if (hkexHsiQuoteCache.data && Date.now() - hkexHsiQuoteCache.at < HKEX_QUOTE_TTL) {
@@ -727,6 +754,20 @@ async function hkexHsiQuote() {
     : (previousClose != null ? round2(price - previousClose) : null);
   let changePercent = f.pc != null ? hkexNum(String(f.pc).replace('%', '')) : null;
   if (changePercent == null && previousClose) changePercent = round2((change / previousClose) * 100);
+  let spark = [];
+  let spark4h = [];
+  let sparkHour = [];
+  try {
+    const intra = await hkexIntradayPoints(f.ric);
+    if (intra.length) {
+      const lastTs = intra[intra.length - 1][0];
+      const dayKey = new Date(lastTs).toISOString().slice(0, 10);
+      const dayPts = intra.filter((p) => new Date(p[0]).toISOString().slice(0, 10) === dayKey);
+      spark = downsample(dayPts, 60);
+      spark4h = sparkTail(intra, 4 * 3600_000, 24);
+      sparkHour = hourTail(intra);
+    }
+  } catch { /* спарклайны опциональны */ }
   const out = {
     source: 'HKEX',
     notFound: false,
@@ -745,12 +786,24 @@ async function hkexHsiQuote() {
     dayLow: hkexNum(f.lo),
     volume: hkexNum(f.vo),
     marketTime: parseHkexDateTime(data.lastupd),
-    spark: [],
-    spark4h: [],
-    sparkHour: [],
+    spark,
+    spark4h,
+    sparkHour,
   };
   hkexHsiQuoteCache = { at: Date.now(), data: out };
   return out;
+}
+
+/** Сдвиг интрадей ^HSI к фьючерсу (базис фьючерс минус спот), кэш 30 с. */
+async function hkexIntradayBasis() {
+  if (Date.now() - hkexBasisCache.at < 30_000) return hkexBasisCache.shift;
+  let shift = 0;
+  try {
+    const [fut, spot] = await Promise.all([hkexHsiQuote(), yahooQuote('^HSI')]);
+    if (fut && fut.price != null && spot && spot.price != null) shift = fut.price - spot.price;
+  } catch { /* без сдвига */ }
+  hkexBasisCache = { at: Date.now(), shift };
+  return shift;
 }
 
 /** Дополнить дневной ряд сегодняшним (формирующимся) баром из котировки. */
@@ -769,18 +822,30 @@ function hkexAppendLiveBar(points, quote) {
   return points;
 }
 
-/** История HSI1!: дневки/недели/месяцы — HKEX-фьючерс, интрадей — ^HSI. */
+/** История HSI1!: дневки/недели/месяцы — HKEX-фьючерс, интрадей — ^HSI со сдвигом к фьючерсу. */
 async function hkexHsiHistory(spec, range) {
   const historyName = spec.historyName || 'Hang Seng Index Futures · HSI1!';
   if (range === '1d' || range === '1h' || range === '4h') {
     const data = await yahooHistory('^HSI', range);
+    const shift = await hkexIntradayBasis().catch(() => 0);
+    data.points = data.points.map((p) => shiftCandle(p, shift));
     if (range === '4h') data.points = aggregate4h(data.points);
+    /* последняя точка = текущая цена фьючерса, чтобы шапка и красный пунктир совпадали */
+    try {
+      const q = await hkexHsiQuote();
+      if (q && q.price != null && data.points.length) {
+        const last = data.points[data.points.length - 1];
+        last[1] = q.price;
+        if (last[4] != null && last[4] < q.price) last[4] = q.price;
+        if (last[5] != null && last[5] > q.price) last[5] = q.price;
+      }
+    } catch { /* без живой точки */ }
     return {
       ...data,
       currency: 'HKD',
       name: historyName,
       exchange: 'HKEX',
-      chartSource: 'Yahoo Finance (^HSI, внутридневные свечи)',
+      chartSource: 'Yahoo Finance (^HSI со сдвигом к фьючерсу)',
     };
   }
   const cfg = MOEX_RANGE[range] || MOEX_RANGE['1y'];
@@ -811,7 +876,10 @@ async function hkexHsiHistory(spec, range) {
 
 async function hkexHsiHistoryBefore(spec, range, beforeTs) {
   if (range === '1d' || range === '1h' || range === '4h') {
-    return yahooHistoryBefore('^HSI', range, beforeTs);
+    const data = await yahooHistoryBefore('^HSI', range, beforeTs);
+    const shift = await hkexIntradayBasis().catch(() => 0);
+    data.points = data.points.map((p) => shiftCandle(p, shift));
+    return data;
   }
   const spanDays = OLDER_SPAN_DAYS[range] || 365;
   const fromTs = beforeTs - spanDays * 86400000;
@@ -2923,8 +2991,10 @@ async function handleApi(u, req, res) {
     const beforeTs = beforeRaw != null && Number.isFinite(Number(beforeRaw)) ? Number(beforeRaw) : null;
     const key = `${raw.toUpperCase()}|${range}${beforeTs ? '|' + beforeTs : ''}`;
     const hit = chartCache.get(key);
+    /* HSI1! обновляется вместе с котировкой — не отдаём старый кэш дольше секунды */
+    const ttl = raw.toUpperCase() === 'HSI1!' ? 1000 : CHART_TTL;
     try {
-      if (hit && Date.now() - hit.at < CHART_TTL) return sendJSON(res, 200, hit.data);
+      if (hit && Date.now() - hit.at < ttl) return sendJSON(res, 200, hit.data);
       const data = beforeTs
         ? await getHistoryBefore(raw, range, beforeTs)
         : await getHistory(raw, range);
