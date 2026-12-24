@@ -271,6 +271,7 @@ const state = {
   logoColors: null,     // symbol -> цвет значка (выбирается кликом по логотипу)
   view: null,           // окно графика [i0, i1] при зуме (null = всё)
   priceZoom: 1,         // ручной масштаб цены (1 = авто-подгонка)
+  pricePan: 0,          // ручной сдвиг графика по вертикали (доля диапазона)
   axisDrag: null,       // перетаскивание ценовой/временной оси
   drawTool: null,       // 'line' | 'level' | null
   drawPts: [],          // якоря строящейся линии
@@ -1385,6 +1386,7 @@ function openDetail(symbol) {
   state.drawings = drawingsFor(symbol);
   state.view = null;
   state.priceZoom = 1;
+  state.pricePan = 0;
   state.drawPts = [];
   state.measures = [];
   state.measureAnchor = null;
@@ -1496,6 +1498,7 @@ async function loadChart() {
   state.historyLoading = false;
   state.historyExhausted = false;
   state.historyDesired = null;
+  state.pricePan = 0;
   /* снимок прошлого графика до await: для сохранения диапазона дат при смене ТФ */
   const prevSnap = (state.lastChart && state.lastChart.points && state.lastChart.points.length)
     ? { points: state.lastChart.points, range: state.lastChart.range, view: state.view }
@@ -2420,6 +2423,13 @@ function renderChart() {
     min = mid - half;
     max = mid + half;
   }
+  /* ручной сдвиг графика по вертикали (перетаскивание вверх/вниз):
+     сдвигаем ценовой диапазон на долю его высоты */
+  if (state.pricePan) {
+    const panShift = (max - min) * state.pricePan;
+    min += panShift;
+    max += panShift;
+  }
   const Yp = (v) => priceTop + (1 - (v - min) / (max - min)) * priceH;
 
   /* сетка + подписи Y */
@@ -2816,7 +2826,7 @@ function renderChart() {
   ctx.restore();
 
   /* подсказка масштаба */
-  if (state.view || (state.priceZoom || 1) !== 1) {
+  if (state.view || (state.priceZoom || 1) !== 1 || state.pricePan) {
     ctx.font = '10px system-ui, sans-serif';
     ctx.textAlign = 'right';
     ctx.textBaseline = 'top';
@@ -4469,6 +4479,9 @@ function bindEvents() {
       let ni0 = state.panning.base0 + shift;
       ni0 = Math.max(0, Math.min(ni0, Math.max(0, full.length - count)));
       state.view = [ni0, ni0 + count];
+      /* вертикальное перетаскивание: тянем график за мышью вверх/вниз */
+      const dy = e.clientY - state.panning.startY;
+      state.pricePan = state.panning.basePan + dy / g.priceH;
       renderChart();
       return;
     }
@@ -4555,6 +4568,7 @@ function bindEvents() {
     const ax = axisHit(g, e.clientX - rect.left, e.clientY - rect.top);
     if (ax === 'price') {
       state.priceZoom = 1;
+      state.pricePan = 0;
       renderChart();
       return;
     }
@@ -4566,9 +4580,10 @@ function bindEvents() {
       }
       return;
     }
-    if (state.view || (state.priceZoom || 1) !== 1) {
+    if (state.view || (state.priceZoom || 1) !== 1 || state.pricePan) {
       state.view = null;
       state.priceZoom = 1;
+      state.pricePan = 0;
       hover.idx = null;
       renderChart();
     }
@@ -4668,7 +4683,13 @@ function bindEvents() {
 
     const full = state.lastChart.points;
     const base = state.view || [0, full.length];
-    state.panning = { startX: e.clientX, base0: base[0], count: Math.min(base[1] - base[0], full.length) };
+    state.panning = {
+      startX: e.clientX,
+      startY: e.clientY,
+      base0: base[0],
+      basePan: state.pricePan || 0,
+      count: Math.min(base[1] - base[0], full.length),
+    };
     canvas.classList.add('panning');
   });
   window.addEventListener('mouseup', () => {

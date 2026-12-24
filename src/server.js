@@ -363,6 +363,33 @@ function getJSON(target, opts = {}) {
   });
 }
 
+/** Текстовая версия запроса (JSONP/HTML): нужна для виджета HKEX. */
+function getText(target, opts = {}) {
+  const timeoutMs = opts.timeoutMs || REQUEST_TIMEOUT_MS;
+  return new Promise((resolve, reject) => {
+    const req = https.get(target, {
+      headers: Object.assign({
+        'User-Agent': 'Mozilla/5.0 (stocks-app)',
+        Accept: '*/*',
+      }, opts.headers || {}),
+      timeout: timeoutMs,
+      rejectUnauthorized: !opts.insecure,
+    }, (res) => {
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        res.resume();
+        reject(new Error(`HTTP ${res.statusCode} от ${target.hostname}`));
+        return;
+      }
+      let raw = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => { raw += chunk; });
+      res.on('end', () => resolve(raw));
+    });
+    req.on('timeout', () => req.destroy(new Error('Таймаут запроса к ' + target.hostname)));
+    req.on('error', reject);
+  });
+}
+
 function downsample(points, max) {
   if (points.length <= max) return points;
   const stride = Math.ceil(points.length / max);
@@ -446,6 +473,352 @@ async function yahooHistoryBefore(ticker, range, beforeTs) {
   let pts = points.filter((p) => p[0] < beforeTs);
   if (range === '4h') pts = aggregate4h(pts).filter((p) => p[0] < beforeTs);
   return { points: pts };
+}
+
+/* ================================================================
+ *  HKEX — фьючерс Hang Seng Index (HSI1!)
+ *  Публичный виджет биржи: котировка фронт-контракта и дневные
+ *  свечи контрактов (помесячная склейка непрерывного фьючерса).
+ *  Старше доступных контрактов (до сен 2024) — спот ^HSI со сдвигом
+ *  к первому фьючерсу, чтобы график не обрывался.
+ * ================================================================ */
+
+const HKEX_WIDGET_DATA = 'https://www1.hkex.com.hk/hkexwidget/data/';
+const HKEX_TOKEN_FALLBACK = 'evLtsLsBNAUVTPxtGqVeG0B49Pc0RjXsbK0ucsiXS4LDzscYXVh7IHGw8i07OwcK';
+const HKEX_PAGE_URL = 'https://www.hkex.com.hk/market-data/futures-and-options-prices/equity-index/hang-seng-index-futures-and-options?sc_lang=en';
+const HKEX_MONTH_CODES = ['F', 'G', 'H', 'J', 'K', 'M', 'N', 'Q', 'U', 'V', 'X', 'Z'];
+const HKEX_HSI_FUT_START = Date.UTC(2024, 8, 1); /* плотные дневные свечи HKEX доступны с сен 2024 */
+const HKEX_CONTRACT_TTL = 4 * 3600_000;
+const HKEX_QUOTE_TTL = 15_000;
+let hkexToken = HKEX_TOKEN_FALLBACK;
+let hkexSpotShiftCache = null; /* { at, shift } */
+let hkexHsiQuoteCache = { at: 0, data: null };
+const hkexContractCache = new Map(); /* ric -> { at, points } */
+
+async function hkexFetchTokenFromPage() {
+  const html = await getText(HKEX_PAGE_URL, {
+    timeoutMs: 12000,
+    headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' },
+  });
+  const m = /LabCI\.getToken\s*=\s*function\s*\(\)\s*\{[\s\S]*?return\s*"([^"]+)"/.exec(html);
+  return m ? m[1] : null;
+}
+
+async function hkexApi(name, params) {
+  const call = async () => {
+    const qs = new URLSearchParams(Object.assign({}, params, {
+      token: hkexToken, qid: String(Date.now()), callback: 'cb',
+    }));
+    const raw = await getText(new URL(HKEX_WIDGET_DATA + name + '?' + qs.toString()), {
+      timeoutMs: 15000,
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)', Referer: 'https://www.hkex.com.hk/' },
+    });
+    const txt = raw.trim();
+    const m = /^[A-Za-z_$][\w$]*\(([\s\S]*)\)\s*;?\s*$/.exec(txt);
+    return JSON.parse(m ? m[1] : txt);
+  };
+  let json = null;
+  let firstErr = null;
+  try { json = await call(); } catch (err) { firstErr = err; }
+  const bad = !json || !json.data || (json.data.responsecode && json.data.responsecode !== '000');
+  if (bad) {
+    const fresh = await hkexFetchTokenFromPage().catch(() => null);
+    if (fresh && fresh !== hkexToken) hkexToken = fresh;
+    else if (firstErr) throw firstErr;
+    json = await call();
+  }
+  if (!json || !json.data) throw new Error('HKEX вернул пустой ответ');
+  if (json.data.responsecode && json.data.responsecode !== '000') {
+    throw new Error('HKEX: ' + (json.data.responsemsg || json.data.responsecode));
+  }
+  return json.data;
+}
+
+/** Дневные свечи одного контракта HKEX (кэш на 4 часа). */
+async function hkexContractDaily(ric) {
+  const hit = hkexContractCache.get(ric);
+  if (hit && Date.now() - hit.at < HKEX_CONTRACT_TTL) return hit.points;
+  const data = await hkexApi('getchartdata2', { hchart: '1', span: '6', int: '8', ric });
+  const rows = Array.isArray(data.datalist) ? data.datalist : [];
+  const seen = new Set();
+  const points = [];
+  for (const row of rows) {
+    if (!Array.isArray(row) || row.length < 5) continue;
+    const ts = Number(row[0]);
+    const open = Number(row[1]);
+    const high = Number(row[2]);
+    const low = Number(row[3]);
+    const close = Number(row[4]);
+    const vol = row[5] != null && Number.isFinite(Number(row[5])) ? Number(row[5]) : null;
+    if (!Number.isFinite(ts) || !Number.isFinite(open) || open <= 0 || open >= 1000000) continue;
+    if (!Number.isFinite(high) || !Number.isFinite(low) || !Number.isFinite(close) || close <= 0) continue;
+    if (seen.has(ts)) continue;
+    seen.add(ts);
+    points.push([ts, close, vol, open, high, low]);
+  }
+  points.sort((a, b) => a[0] - b[0]);
+  hkexContractCache.set(ric, { at: Date.now(), points });
+  return points;
+}
+
+/** Непрерывный дневной ряд HSI-фьючерса: по месяцу — его контракт. */
+async function hkexHsiFuturesDaily(fromTs, toTs) {
+  const start = Math.max(fromTs, HKEX_HSI_FUT_START);
+  if (start > toTs) return [];
+  const months = [];
+  const d0 = new Date(start);
+  const d1 = new Date(toTs);
+  let y = d0.getUTCFullYear();
+  let m = d0.getUTCMonth();
+  while (y < d1.getUTCFullYear() || (y === d1.getUTCFullYear() && m <= d1.getUTCMonth())) {
+    months.push([y, m]);
+    m++;
+    if (m > 11) { m = 0; y++; }
+  }
+  const chunks = await mapPool(months, 5, async ([yy, mm]) => {
+    const ric = `2HSI${HKEX_MONTH_CODES[mm]}${yy % 10}`;
+    try {
+      const pts = await hkexContractDaily(ric);
+      return pts.filter((p) => {
+        if (p[0] < start || p[0] > toTs) return false;
+        const d = new Date(p[0]);
+        return d.getUTCFullYear() === yy && d.getUTCMonth() === mm;
+      });
+    } catch { return []; }
+  });
+  const out = [];
+  const seen = new Set();
+  for (const chunk of chunks) {
+    for (const p of chunk) {
+      if (seen.has(p[0])) continue;
+      seen.add(p[0]);
+      out.push(p);
+    }
+  }
+  out.sort((a, b) => a[0] - b[0]);
+  return out;
+}
+
+/** Дневки Yahoo за произвольный период (для ^HSI / старых участков). */
+async function yahooDailyRange(ticker, fromTs, toTs) {
+  if (toTs < fromTs) return [];
+  const { points } = parseYfChart(await getJSON(yfChartUrlPeriod(ticker, fromTs, toTs + 86400000, '1d')));
+  return points.filter((p) => p[0] >= fromTs && p[0] <= toTs);
+}
+
+/** Сдвиг спот-индекса ^HSI к первому доступному фьючерсу (на стыке сен 2024). */
+async function hkexHsiSpotShift() {
+  if (hkexSpotShiftCache && Date.now() - hkexSpotShiftCache.at < 12 * 3600_000) {
+    return hkexSpotShiftCache.shift;
+  }
+  let shift = 0;
+  try {
+    const fut = await hkexHsiFuturesDaily(HKEX_HSI_FUT_START, HKEX_HSI_FUT_START + 45 * 86400000);
+    const spot = await yahooDailyRange('^HSI', HKEX_HSI_FUT_START - 60 * 86400000, HKEX_HSI_FUT_START - 1);
+    if (fut.length && spot.length) shift = fut[0][3] - spot[spot.length - 1][1];
+  } catch { /* без сдвига */ }
+  hkexSpotShiftCache = { at: Date.now(), shift };
+  return shift;
+}
+
+function shiftCandle(p, shift) {
+  if (!shift) return p;
+  return [
+    p[0],
+    round2(p[1] + shift),
+    p[2],
+    p[3] != null ? round2(p[3] + shift) : null,
+    p[4] != null ? round2(p[4] + shift) : null,
+    p[5] != null ? round2(p[5] + shift) : null,
+  ];
+}
+
+/** Непрерывный дневной ряд HSI: фьючерсы HKEX + старый спот ^HSI со сдвигом. */
+async function hkexHsiDailyRange(fromTs, toTs) {
+  const futFrom = Math.max(fromTs, HKEX_HSI_FUT_START);
+  const futPts = futFrom <= toTs ? await hkexHsiFuturesDaily(futFrom, toTs) : [];
+  const spotTo = Math.min(toTs, HKEX_HSI_FUT_START - 1);
+  let spotPts = [];
+  if (fromTs <= spotTo) {
+    const shift = await hkexHsiSpotShift();
+    const raw = await yahooDailyRange('^HSI', fromTs, spotTo);
+    spotPts = raw.map((p) => shiftCandle(p, shift));
+  }
+  return spotPts.concat(futPts).sort((a, b) => a[0] - b[0]);
+}
+
+function aggregateDailyToWeekly(points) {
+  const out = [];
+  let cur = null;
+  let key = null;
+  for (const p of points) {
+    const d = new Date(p[0]);
+    const monIdx = (d.getUTCDay() + 6) % 7;
+    const wk = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - monIdx);
+    if (!cur || key !== wk) {
+      if (cur) out.push(cur);
+      key = wk;
+      cur = [wk, p[1], p[2], p[3], p[4], p[5]];
+    } else {
+      cur[1] = p[1];
+      if (p[2] != null) cur[2] = (cur[2] != null ? cur[2] : 0) + p[2];
+      if (p[3] != null) cur[3] = cur[3] != null ? cur[3] : p[3];
+      if (p[4] != null) cur[4] = cur[4] != null ? Math.max(cur[4], p[4]) : p[4];
+      if (p[5] != null) cur[5] = cur[5] != null ? Math.min(cur[5], p[5]) : p[5];
+    }
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+function aggregateDailyToMonthly(points) {
+  const out = [];
+  let cur = null;
+  let key = null;
+  for (const p of points) {
+    const d = new Date(p[0]);
+    const mkey = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1);
+    if (!cur || key !== mkey) {
+      if (cur) out.push(cur);
+      key = mkey;
+      cur = [mkey, p[1], p[2], p[3], p[4], p[5]];
+    } else {
+      cur[1] = p[1];
+      if (p[2] != null) cur[2] = (cur[2] != null ? cur[2] : 0) + p[2];
+      if (p[3] != null) cur[3] = cur[3] != null ? cur[3] : p[3];
+      if (p[4] != null) cur[4] = cur[4] != null ? Math.max(cur[4], p[4]) : p[4];
+      if (p[5] != null) cur[5] = cur[5] != null ? Math.min(cur[5], p[5]) : p[5];
+    }
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+function parseHkexDateTime(s) {
+  const m = /^(\d{2})\/(\d{2})\/(\d{4})\s+(\d{2}):(\d{2})/.exec(String(s || ''));
+  if (!m) return Date.now();
+  const t = Date.parse(`${m[3]}-${m[2]}-${m[1]}T${m[4]}:${m[5]}:00+08:00`);
+  return Number.isFinite(t) ? t : Date.now();
+}
+
+/** Число из ответа HKEX: запятая — разделитель тысяч («22,737» → 22737). */
+function hkexNum(v) {
+  if (v == null) return null;
+  const s = String(v).trim().replace(/,/g, '');
+  if (!s || s === '-') return null;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+}
+
+/** Котировка фронт-месячного фьючерса HSI с HKEX. */
+async function hkexHsiQuote() {
+  if (hkexHsiQuoteCache.data && Date.now() - hkexHsiQuoteCache.at < HKEX_QUOTE_TTL) {
+    return hkexHsiQuoteCache.data;
+  }
+  const data = await hkexApi('getderivativesfutures', { lang: 'eng', ats: 'HSI', type: '0' });
+  const list = Array.isArray(data.futureslist) ? data.futureslist : [];
+  const f = list[0];
+  if (!f) throw notFoundErr('HKEX не вернул фьючерсы Hang Seng');
+  const price = hkexNum(f.ls) != null ? hkexNum(f.ls) : hkexNum(f.se);
+  if (price == null) throw httpErr(503, 'HKEX не вернул цену фьючерса Hang Seng');
+  const previousClose = hkexNum(f.hc);
+  const change = hkexNum(f.nc) != null
+    ? hkexNum(f.nc)
+    : (previousClose != null ? round2(price - previousClose) : null);
+  let changePercent = f.pc != null ? hkexNum(String(f.pc).replace('%', '')) : null;
+  if (changePercent == null && previousClose) changePercent = round2((change / previousClose) * 100);
+  const out = {
+    source: 'HKEX',
+    notFound: false,
+    symbol: 'HSI1!',
+    category: 'index',
+    name: 'Hang Seng Index Futures',
+    fullName: 'Hang Seng Index Futures · HSI1!',
+    exchange: 'HKEX',
+    currency: 'HKD',
+    price,
+    previousClose,
+    change,
+    changePercent,
+    open: hkexNum(f.op),
+    dayHigh: hkexNum(f.hi),
+    dayLow: hkexNum(f.lo),
+    volume: hkexNum(f.vo),
+    marketTime: parseHkexDateTime(data.lastupd),
+    spark: [],
+    spark4h: [],
+    sparkHour: [],
+  };
+  hkexHsiQuoteCache = { at: Date.now(), data: out };
+  return out;
+}
+
+/** Дополнить дневной ряд сегодняшним (формирующимся) баром из котировки. */
+function hkexAppendLiveBar(points, quote) {
+  if (!quote || quote.price == null || quote.marketTime == null) return points;
+  const d = new Date(quote.marketTime);
+  const ts = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
+  const open = quote.open != null ? quote.open : quote.price;
+  const high = quote.dayHigh != null ? quote.dayHigh : quote.price;
+  const low = quote.dayLow != null ? quote.dayLow : quote.price;
+  const bar = [ts, quote.price, quote.volume != null ? quote.volume : null, open, high, low];
+  const last = points[points.length - 1];
+  if (!last) return [bar];
+  if (last[0] === ts) return points.slice(0, -1).concat([bar]);
+  if (ts > last[0]) return points.concat([bar]);
+  return points;
+}
+
+/** История HSI1!: дневки/недели/месяцы — HKEX-фьючерс, интрадей — ^HSI. */
+async function hkexHsiHistory(spec, range) {
+  const historyName = spec.historyName || 'Hang Seng Index Futures · HSI1!';
+  if (range === '1d' || range === '1h' || range === '4h') {
+    const data = await yahooHistory('^HSI', range);
+    if (range === '4h') data.points = aggregate4h(data.points);
+    return {
+      ...data,
+      currency: 'HKD',
+      name: historyName,
+      exchange: 'HKEX',
+      chartSource: 'Yahoo Finance (^HSI, внутридневные свечи)',
+    };
+  }
+  const cfg = MOEX_RANGE[range] || MOEX_RANGE['1y'];
+  const days = cfg.days != null ? cfg.days : 380;
+  const fromTs = daysAgo(days).getTime();
+  let points = await hkexHsiDailyRange(fromTs, Date.now());
+  try {
+    const q = await hkexHsiQuote();
+    points = hkexAppendLiveBar(points, q);
+  } catch { /* без живого бара */ }
+  if (range === '1w') points = aggregateDailyToWeekly(points);
+  else if (range === '5y') points = aggregateDailyToMonthly(points);
+  const last = points[points.length - 1] || null;
+  const prev = points[points.length - 2] || null;
+  return {
+    points,
+    currency: 'HKD',
+    name: historyName,
+    exchange: 'HKEX',
+    price: last ? last[1] : null,
+    previousClose: prev ? prev[1] : null,
+    dayHigh: last ? last[4] : null,
+    dayLow: last ? last[5] : null,
+    volume: last ? last[2] : null,
+    chartSource: 'HKEX',
+  };
+}
+
+async function hkexHsiHistoryBefore(spec, range, beforeTs) {
+  if (range === '1d' || range === '1h' || range === '4h') {
+    return yahooHistoryBefore('^HSI', range, beforeTs);
+  }
+  const spanDays = OLDER_SPAN_DAYS[range] || 365;
+  const fromTs = beforeTs - spanDays * 86400000;
+  let points = await hkexHsiDailyRange(fromTs, beforeTs - 1);
+  if (range === '1w') points = aggregateDailyToWeekly(points);
+  else if (range === '5y') points = aggregateDailyToMonthly(points);
+  return { points };
 }
 
 function parseYfChart(json) {
@@ -1267,27 +1640,26 @@ const CONTINUOUS_FUTURES = {
     symbol: 'NQ1!',
     category: 'index',
     currency: 'USD',
-    exchange: 'CME · Yahoo Finance',
-    shortName: () => 'Фьючерс Nasdaq-100 · NQ1!',
-    fullName: 'Фьючерс на Nasdaq-100 (E-mini NQ), непрерывный',
-    historyName: 'Фьючерс Nasdaq-100 · NQ1! (непрерывный)',
+    exchange: 'CME',
+    shortName: () => 'NASDAQ 100 E-mini Futures',
+    fullName: 'NASDAQ 100 E-mini Futures · NQ1! (CME)',
+    historyName: 'NASDAQ 100 E-mini Futures · NQ1!',
     rollNote: 'непрерывный фьючерс Yahoo (NQ=F)',
     yahooTicker: 'NQ=F',
     search: /^(nq|nasdaq|наздак|энкью)/i,
     searchName: 'Фьючерс Nasdaq-100 — NQ1! (непрерывный)',
   },
-  /* Hang Seng: Yahoo не отдаёт фьючерс, поэтому берём спот-индекс ^HSI,
-     но держим отдельный тикер HSI1! (как в TradingView) */
+  /* Hang Seng Index Futures: котировки и дневки — с HKEX, интрадей — ^HSI */
   'HSI1!': {
     symbol: 'HSI1!',
     category: 'index',
     currency: 'HKD',
-    exchange: 'HKFE · Yahoo Finance (данные ^HSI)',
-    shortName: () => 'Фьючерс Hang Seng · HSI1!',
-    fullName: 'Фьючерс на индекс Hang Seng (HSI), непрерывный (данные спот-индекса ^HSI)',
-    historyName: 'Фьючерс Hang Seng · HSI1! (данные ^HSI)',
-    rollNote: 'данные спот-индекса ^HSI (фьючерсы Yahoo не отдаёт)',
-    yahooTicker: '^HSI',
+    exchange: 'HKEX',
+    shortName: () => 'Hang Seng Index Futures',
+    fullName: 'Hang Seng Index Futures · HSI1! (HKEX)',
+    historyName: 'Hang Seng Index Futures · HSI1!',
+    rollNote: 'фьючерс HKEX (фронт-месяц)',
+    hkexHsi: true,
     search: /^(hsi|hang\s*seng|ханг|хенг|хси|хсери)/i,
     searchName: 'Фьючерс Hang Seng — HSI1! (непрерывный)',
   },
@@ -1674,8 +2046,17 @@ async function getQuoteCore(raw) {
   const rawUp = String(raw).toUpperCase();
   const parsed = parseSymbol(rawUp);
 
-  /* непрерывные фьючерсы FORTS: MX1! (MIX), BR1! (Brent); NQ1! — через Yahoo */
+  /* непрерывные фьючерсы FORTS (MX1!, BR1!), HKEX (HSI1!) и Yahoo (NQ1!) */
   const cf = CONTINUOUS_FUTURES[rawUp];
+  if (cf && cf.hkexHsi) {
+    try {
+      return await hkexHsiQuote();
+    } catch (err) {
+      if (err.code === 'NOT_FOUND') return { symbol: rawUp, notFound: true };
+      log(`HKEX недоступен для ${rawUp}: ${err.message}`);
+      return { symbol: rawUp, unavailable: true, source: 'HKEX', exchange: cf.exchange };
+    }
+  }
   if (cf && cf.yahooTicker) {
     try {
       const q = await yahooQuote(cf.yahooTicker);
@@ -1799,8 +2180,16 @@ async function getHistoryBeforeCore(raw, range, beforeTs) {
   const rawUp = fromTvSymbol(raw) || String(raw).toUpperCase();
   const parsed = parseSymbol(rawUp);
   const rng = RANGES.includes(range) ? range : '4h';
-  /* непрерывные фьючерсы: NQ1! (Yahoo) умеет догрузку, FORTS-склейка — нет */
+  /* непрерывные фьючерсы: HSI1! (HKEX) и NQ1! (Yahoo) умеют догрузку, FORTS-склейка — нет */
   const cf = CONTINUOUS_FUTURES[rawUp];
+  if (cf && cf.hkexHsi) {
+    try {
+      const data = await hkexHsiHistoryBefore(cf, rng, beforeTs);
+      return { symbol: rawUp, range: rng, chartSource: 'HKEX', points: data.points };
+    } catch {
+      return { symbol: rawUp, range: rng, points: [] };
+    }
+  }
   if (cf && cf.yahooTicker) {
     try {
       const data = await yahooHistoryBefore(cf.yahooTicker, rng, beforeTs);
@@ -1848,8 +2237,26 @@ async function getHistoryCore(raw, range) {
 
   const canonical = rng === '4h' ? '4h' : null;
 
-  /* непрерывные фьючерсы: FORTS (MX1!, BR1!) и Yahoo (NQ1!) */
+  /* непрерывные фьючерсы: HKEX (HSI1!), Yahoo (NQ1!) и FORTS (MX1!, BR1!) */
   const cf = CONTINUOUS_FUTURES[rawUp];
+  if (cf && cf.hkexHsi) {
+    try {
+      const data = await hkexHsiHistory(cf, rng);
+      return {
+        symbol: rawUp, range: rng,
+        interval: canonical || ({ '1d': '5m', '1h': '1h', '1y': '1d', '1w': '1wk', '5y': '1mo' }[rng] || '1d'),
+        ...data,
+      };
+    } catch (err) {
+      if (err.code === 'NOT_FOUND') {
+        const nf = notFoundErr(`Тикер ${rawUp} не найден`);
+        nf.status = 404;
+        throw nf;
+      }
+      log(`История ${rawUp} недоступна: ${err.message}`);
+      throw httpErr(503, `HKEX недоступен: ${err.message}`);
+    }
+  }
   if (cf && cf.yahooTicker) {
     try {
       const data = await yahooHistory(cf.yahooTicker, rng);
