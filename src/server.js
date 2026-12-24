@@ -33,6 +33,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
 const notify = require('./notify');
+const { normalizeQuote } = require('./quotes');
 const { calcEMA, calcSMA, calcRSI } = require('../public/lib/indicators.js');
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -2130,7 +2131,7 @@ async function getQuote(raw) {
     q.resolved = resolved;
     q.alias = typed;
   }
-  return q;
+  return normalizeQuote(q);
 }
 
 async function getQuoteCore(raw) {

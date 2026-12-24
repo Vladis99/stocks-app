@@ -987,7 +987,11 @@ function cellFor(col, symbol, q, parts) {
     }
     case 'hourPct': {
       const hp = hourPctOf(q);
-      if (hp == null) return el('td', 'num muted', '—');
+      if (hp == null) {
+        const td = el('td', 'num muted', '—');
+        if (q.intraday === false) td.title = 'Нет внутридневных данных — инструмент рассчитывается раз в день';
+        return td;
+      }
       const td = el('td', 'num');
       td.appendChild(el('span', 'pill ' + (hp >= 0 ? 'up' : 'down'), pctFmt(hp)));
       td.title = 'Изменение за последний час';
@@ -995,7 +999,11 @@ function cellFor(col, symbol, q, parts) {
     }
     case 'fourPct': {
       const fp = tailPctOf(q.spark4h);
-      if (fp == null) return el('td', 'num muted', '—');
+      if (fp == null) {
+        const td = el('td', 'num muted', '—');
+        if (q.intraday === false) td.title = 'Нет внутридневных данных — инструмент рассчитывается раз в день';
+        return td;
+      }
       const td = el('td', 'num');
       td.appendChild(el('span', 'pill ' + (fp >= 0 ? 'up' : 'down'), pctFmt(fp)));
       td.title = 'Изменение за последние 4 часа';
@@ -1008,25 +1016,39 @@ function cellFor(col, symbol, q, parts) {
       return el('td', 'num', range);
     }
     case 'spark4h': {
-      const up4 = (q.spark4h && q.spark4h.length >= 2)
-        ? q.spark4h[q.spark4h.length - 1][1] >= q.spark4h[0][1]
-        : up;
+      const pts = Array.isArray(q.spark4h) ? q.spark4h : [];
       const td = el('td', 'col-spark');
+      if (pts.length < 2) {
+        td.classList.add('muted');
+        td.textContent = '—';
+        td.title = q.intraday === false
+          ? 'Нет внутридневных данных — инструмент рассчитывается раз в день'
+          : 'Нет данных за последние 4 часа';
+        return td;
+      }
+      const up4 = pts[pts.length - 1][1] >= pts[0][1];
       const cv = el('canvas');
       cv.title = 'Движение за последние 4 часа';
       td.appendChild(cv);
-      drawSpark(cv, q.spark4h, up4);
+      drawSpark(cv, pts, up4);
       return td;
     }
     case 'sparkHour': {
-      const hourUp = (q.sparkHour && q.sparkHour.length >= 2)
-        ? q.sparkHour[q.sparkHour.length - 1][1] >= q.sparkHour[0][1]
-        : up;
+      const pts = Array.isArray(q.sparkHour) ? q.sparkHour : [];
       const td = el('td', 'col-spark');
+      if (pts.length < 2) {
+        td.classList.add('muted');
+        td.textContent = '—';
+        td.title = q.intraday === false
+          ? 'Нет внутридневных данных — инструмент рассчитывается раз в день'
+          : 'Нет данных за последний час';
+        return td;
+      }
+      const hourUp = pts[pts.length - 1][1] >= pts[0][1];
       const cv = el('canvas');
       cv.title = 'Движение за последний час';
       td.appendChild(cv);
-      drawSpark(cv, q.sparkHour, hourUp);
+      drawSpark(cv, pts, hourUp);
       return td;
     }
     default:
